@@ -16,6 +16,10 @@ PORT = 18492
 
 FAKE_LAUNCHCTL = """#!/bin/bash
 echo "$@" >>"$FAKE_LAUNCHCTL_LOG"
+if [ "$1" = bootstrap ] && [ -n "${FAKE_BOOTSTRAP_FAILS:-}" ]; then
+  n=$(cat "$FAKE_BOOTSTRAP_FAILS.n" 2>/dev/null || echo 0)
+  if [ "$n" -lt "$(cat "$FAKE_BOOTSTRAP_FAILS")" ]; then echo $((n + 1)) >"$FAKE_BOOTSTRAP_FAILS.n"; exit 5; fi
+fi
 if [ "$1" = print ] && [ -n "${FAKE_LAUNCHD_LOADED:-}" ]; then exit 0; fi
 [ "$1" = print ] && exit 113
 exit 0
@@ -182,3 +186,51 @@ def test_install_omits_state_dir_when_unset(env):
     d = plistlib.loads(plist.read_bytes())
     assert "BOARD_STATE_DIR" not in d["EnvironmentVariables"]
     assert d["StandardOutPath"] == str(Path(e["HOME"], ".claude", "board", "board.log"))
+
+
+def test_stop_and_status_ignore_unrelated_pid(env):
+    sleeper = subprocess.Popen(["sleep", "60"])
+    try:
+        state = Path(env["BOARD_STATE_DIR"])
+        state.mkdir(parents=True)
+        (state / "board.pid").write_text(f"{sleeper.pid}\n")
+        assert run(env, "status").stdout.strip() == "stopped"
+        r = run(env, "stop")
+        assert r.returncode == 0 and r.stdout.strip() == "stopped"
+        assert sleeper.poll() is None  # still alive
+        assert not (state / "board.pid").exists()
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_bare_board_sh_opens(env):
+    r = run(env)
+    assert r.returncode == 0, r.stderr
+    assert run(env, "ping").stdout.strip() == "ok"
+
+
+@pytest.mark.parametrize("port", ["abc", "18473", "80", "70000", "18 49"])
+def test_bad_port_rejected(env, port):
+    r = run({**env, "BOARD_PORT": port}, "status")
+    assert r.returncode == 2 and "BOARD_PORT" in r.stderr
+
+
+def test_install_retries_bootstrap(env, tmp_path):
+    assert run(env, "start").returncode == 0
+    fails = tmp_path / "fails"
+    fails.write_text("2")
+    r = run({**env, "FAKE_BOOTSTRAP_FAILS": str(fails)}, "install")
+    assert r.returncode == 0, r.stderr
+    calls = Path(env["FAKE_LAUNCHCTL_LOG"]).read_text().splitlines()
+    assert len([c for c in calls if c.startswith("bootstrap")]) == 3
+
+
+def test_install_gives_up_after_five_bootstraps(env, tmp_path):
+    fails = tmp_path / "fails"
+    fails.write_text("99")
+    r = run({**env, "FAKE_BOOTSTRAP_FAILS": str(fails)}, "install")
+    assert r.returncode == 1
+    assert "bootstrap failed after 5 tries" in r.stderr
+    calls = Path(env["FAKE_LAUNCHCTL_LOG"]).read_text().splitlines()
+    assert len([c for c in calls if c.startswith("bootstrap")]) == 5

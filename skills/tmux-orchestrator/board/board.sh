@@ -5,6 +5,13 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PORT=${BOARD_PORT:-18490}
+case "$PORT" in
+  ''|*[!0-9]*) echo "board.sh: BOARD_PORT must be digits only, got '$PORT'" >&2; exit 2 ;;
+esac
+if [ "${#PORT}" -gt 5 ] || [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ] || [ "$PORT" -eq 18473 ]; then
+  echo "board.sh: BOARD_PORT must be 1024-65535 and not 18473, got '$PORT'" >&2
+  exit 2
+fi
 STATE=${BOARD_STATE_DIR:-$HOME/.claude/board}
 LABEL=local.tmux-orchestrator.board
 AGENTS_DIR=${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}
@@ -33,11 +40,16 @@ launchd_loaded() {
   launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1
 }
 
+# True only when the pid file names a live process that is this board (a stale pid may be reused).
 pid_alive() {
   [ -f "$STATE/board.pid" ] || return 1
-  local pid
+  local pid cmd
   pid=$(cat "$STATE/board.pid")
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  cmd=$(ps -o command= -p "$pid" 2>/dev/null) || return 1
+  case "$cmd" in *"-m board"*"--port $PORT"*) return 0 ;; esac
+  return 1
 }
 
 cmd_start() {
@@ -56,20 +68,18 @@ cmd_stop() {
     echo "managed by launchd: run board.sh uninstall" >&2
     return 1
   fi
-  if [ -f "$STATE/board.pid" ]; then
+  if pid_alive; then
     local pid i=0
     pid=$(cat "$STATE/board.pid")
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      pkill -TERM -P "$pid" 2>/dev/null || true  # uv run may have a child
-      kill -TERM "$pid" 2>/dev/null || true
-      while [ "$i" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
-        sleep 0.1
-        i=$((i + 1))
-      done
-      kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
-    fi
-    rm -f "$STATE/board.pid"
+    pkill -TERM -P "$pid" 2>/dev/null || true  # uv run may have a child
+    kill -TERM "$pid" 2>/dev/null || true
+    while [ "$i" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
   fi
+  rm -f "$STATE/board.pid"
   echo stopped
 }
 
@@ -168,7 +178,15 @@ cmd_install() {
   write_plist
   plutil -lint "$PLIST" >/dev/null
   launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  local n=1
+  until launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; do
+    if [ "$n" -ge 5 ]; then
+      echo "board.sh: launchctl bootstrap failed after 5 tries; try board.sh uninstall, then install" >&2
+      return 1
+    fi
+    n=$((n + 1))
+    sleep 1
+  done
   if ! wait_ping; then
     echo "installed, but the board did not answer on $BASE within ${WAIT_SECS}s; see $STATE/board.log" >&2
     return 1
@@ -182,7 +200,7 @@ cmd_uninstall() {
   echo uninstalled
 }
 
-case "${1:-}" in
+case "${1:-open}" in
   ping) ping_board ;;
   start) cmd_start ;;
   stop) cmd_stop ;;
