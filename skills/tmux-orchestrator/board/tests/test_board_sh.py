@@ -1,6 +1,7 @@
-"""board.sh against a real server on port 18492, an isolated tmux and a temp state dir.
-launchctl and uv are fakes on PATH: nothing here touches launchd or ~/Library/LaunchAgents."""
+"""board.sh against a real server on port 18492, an isolated tmux, a temp state dir and a temp HOME.
+launchctl and uv are fakes on PATH: nothing here touches launchd, ~/Library/LaunchAgents or the real ~/.claude."""
 import asyncio
+import json
 import os
 import plistlib
 import subprocess
@@ -41,8 +42,11 @@ def env(tmp_path, isolated_tmux, monkeypatch):
     (fakebin / "claude").write_text("#!/bin/bash\n")
     (fakebin / "claude").chmod(0o755)
     state = tmp_path / "state"
+    home = tmp_path / "home"  # the server collects from $HOME/.claude: never the real one
+    (home / ".claude" / "sessions").mkdir(parents=True)
     e = {
         **isolated_tmux.env,
+        "HOME": str(home),
         "PATH": f"{fakebin}{os.pathsep}{os.environ['PATH']}",
         "BOARD_PORT": str(PORT),
         "BOARD_STATE_DIR": str(state),
@@ -110,8 +114,29 @@ def test_stop_refuses_when_launchd_manages_it(env):
     assert s.stdout.strip() == "running (launchd)"
 
 
-def test_open_session_posts_focus(env, isolated_tmux):
-    isolated_tmux.run("new-session", "-d", "-s", "s1", "-x", "100", "-y", "30")
+@pytest.fixture
+def live_claude(env):
+    """A live session file under the temp HOME: a sleep child stands in for Claude (its pid and start time
+    pass the liveness rule). Call it with the pane id it claims."""
+    sleeper = subprocess.Popen(["sleep", "120"])
+
+    def seed(session: str, pane: str) -> None:
+        start = subprocess.run(["ps", "-o", "lstart=", "-p", str(sleeper.pid)], capture_output=True, text=True,
+                               env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}).stdout.rstrip()
+        assert start
+        f = Path(env["HOME"], ".claude", "sessions", f"{sleeper.pid}.json")
+        f.write_text(json.dumps({"pid": sleeper.pid, "sessionId": "sid-s1", "name": session, "cwd": "/tmp",
+                                 "status": "idle", "procStart": start, "tmux": f"{session}:@1.{pane}",
+                                 "updatedAt": 1}))
+    yield seed
+    sleeper.kill()
+    sleeper.wait()
+
+
+def test_open_session_posts_focus(env, isolated_tmux, live_claude):
+    pane = isolated_tmux.run("new-session", "-d", "-s", "s1", "-x", "100", "-y", "30", "-P", "-F",
+                             "#{pane_id}").strip()
+    live_claude("s1", pane)
     assert run(env, "start").returncode == 0
     r = run(env, "open", "s1")
     assert r.returncode == 0, r.stderr
@@ -130,7 +155,7 @@ def test_open_session_posts_focus(env, isolated_tmux):
                 await ws.close()
 
     focus = asyncio.run(listen())
-    assert focus and focus["pane"].startswith("%")
+    assert focus == {"type": "focus", "pane": pane}
 
 
 def test_open_unknown_session_fails(env):
@@ -159,7 +184,7 @@ def test_install_and_uninstall_with_fake_launchctl(env, tmp_path):
     assert len(parts) == len(set(parts))
     for sysdir in ("/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"):
         assert sysdir in parts
-    assert d["EnvironmentVariables"]["HOME"] == os.environ["HOME"]
+    assert d["EnvironmentVariables"]["HOME"] == env["HOME"]
     assert d["EnvironmentVariables"]["BOARD_STATE_DIR"] == env["BOARD_STATE_DIR"]
     log = str(Path(env["BOARD_STATE_DIR"]) / "board.log")
     assert d["StandardOutPath"] == log and d["StandardErrorPath"] == log
