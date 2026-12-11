@@ -263,24 +263,33 @@ bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
 
 `install` writes `~/Library/LaunchAgents/local.tmux-orchestrator.board.plist`. Without it,
 `board.sh start`, `stop` and `status` run the server in the background. The server logs to
-`~/.claude/board/board.log`. It listens on port 18490; set `BOARD_PORT` to change it.
+`~/.claude/board/board.log`. The page is at `http://board.localhost:18490`; set `BOARD_PORT`
+to change the port.
 
 Security model:
 
-- The server listens on `127.0.0.1` only. A random token in `~/.claude/board/token` (mode 0600)
-  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie. Each time a window loads the
+- The server listens on `127.0.0.1` only. The page lives at `http://board.localhost:<port>`:
+  Chrome resolves every `*.localhost` name to this Mac by itself.
+- A random token in `~/.claude/board/token` (mode 0600) is exchanged once for an `HttpOnly`,
+  `SameSite=Strict` cookie scoped to `board.localhost`. Each time a window loads the
   board, the cookie is renewed for 30 days. The server reads the token once at startup. To
   rotate it, run `board.sh stop`, delete the file, then run `board.sh start`; under the
   LaunchAgent, run `board.sh uninstall`, delete the file, then `board.sh install`. Then run
   `board.sh login`.
-- Every API call and the WebSocket need the cookie, or the token as a `Bearer` header. Only
-  `/healthz`, `/login` and the static files are open. The `Host` must be `127.0.0.1:<port>`, a
-  WebSocket's `Origin` must be the board's own, and the page cannot be framed. The page sends
-  only pane ids, session names, Claude session ids and keystrokes, never a command line.
-- Residual risk: browsers do not isolate cookies by port. Every page you open at
-  `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) receives the board's
-  cookie. A server that logged it, and could also reach this Mac's loopback, would have a
-  board login, which is a shell. Do not open untrusted servers on `127.0.0.1`.
+- Two addresses, one key each. On `board.localhost:<port>` only the cookie counts. On
+  `127.0.0.1:<port>` only the token as a `Bearer` header counts: that is how `board.sh` calls
+  the server. A browser that opens `127.0.0.1:<port>` is sent to `board.localhost`, and no
+  cookie is ever set for `127.0.0.1`. Any other `Host` is refused.
+- Every API call and the WebSocket need the cookie or the `Bearer` token. Only `/healthz`,
+  `/login` and the static files are open. A WebSocket, and any request that changes something,
+  must come from `http://board.localhost:<port>` (its `Origin`), and the page cannot be framed.
+  The page sends only pane ids, session names, Claude session ids and keystrokes, never a
+  command line.
+- Why `board.localhost`: browsers do not isolate cookies by port. On `127.0.0.1`, every page
+  you opened at `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) would
+  receive the board's cookie, which is a shell login. On `board.localhost` only that name
+  receives it. Residual risk: a server you run as `board.localhost:<another port>` would
+  receive it too. Do not serve anything else under `board.localhost`.
 
 Extra Claude profiles (another `CLAUDE_CONFIG_DIR`, with its own launcher command) go in
 `~/.claude/board/profiles.json`, a local file that is never committed. `claude` (`~/.claude`)
