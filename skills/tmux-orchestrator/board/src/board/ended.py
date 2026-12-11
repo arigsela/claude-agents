@@ -34,7 +34,8 @@ def tmux_safe_name(title: str) -> str:
 
 
 def orchestrator_command(e: Ended, claude_cmd: str) -> str:
-    inner = shlex.quote(f"{claude_cmd} --resume {e.session_id}")
+    # tmux-claude.sh pastes the value into a shell string, so its words are quoted too
+    inner = shlex.quote(f"{shlex.quote(claude_cmd)} --resume {shlex.quote(e.session_id)}")
     return f"TMUX_CLAUDE_CMD={inner} tmux-claude {shlex.quote(tmux_safe_name(e.title))} {shlex.quote(e.cwd)}"
 
 
@@ -42,7 +43,7 @@ def agent_command(e: Ended, claude_cmd: str, orch_pane: str | None, agent: str |
     if orch_pane and agent:
         script = Path.home() / ".claude/skills/tmux-orchestrator/scripts/agents.sh"
         return f"ORCH_PANE={shlex.quote(orch_pane)} bash {shlex.quote(str(script))} restart {shlex.quote(agent)}"
-    return f"cd {shlex.quote(e.cwd)} && {claude_cmd} --resume {shlex.quote(e.session_id)}"
+    return f"cd {shlex.quote(e.cwd)} && {shlex.quote(claude_cmd)} --resume {shlex.quote(e.session_id)}"
 
 
 def _read(path: Path, mtime_ns: int) -> tuple[str | None, str | None, str | None]:
@@ -89,10 +90,12 @@ def ended_today(
                 continue
             if entry != "cli":
                 continue
-            name = title or (os.path.basename(cwd.rstrip("/")) if cwd else "")
+            if not cwd:  # resuming from an empty cwd cannot find the session
+                continue
+            name = title or os.path.basename(cwd.rstrip("/"))
             if not name:
                 continue
-            found.append((p, path.stem, name, cwd or "", st.st_mtime))
+            found.append((p, path.stem, name, cwd, st.st_mtime))
     found.sort(key=lambda x: x[4], reverse=True)
     titles = {f[2] for f in found} | set(live_titles)
     cmds = {p.name: p.claude_cmd for p in profiles}

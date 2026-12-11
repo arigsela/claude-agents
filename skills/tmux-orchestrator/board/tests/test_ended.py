@@ -19,7 +19,7 @@ HOUR = 3600.0
 MTIMES = {
     "id-orch": 10 * HOUR, "id-agent": 9 * HOUR, "live-id": 8 * HOUR, "id-head": 7 * HOUR,
     "id-folder": 6 * HOUR, "id-noentry": 5 * HOUR, "id-bad": 4 * HOUR, "id-old": -HOUR,
-    "id-client": 3 * HOUR, "id-nested": 2 * HOUR,
+    "id-client": 3 * HOUR, "id-nocwd": 1 * HOUR, "id-nested": 2 * HOUR,
 }
 
 
@@ -141,10 +141,21 @@ def test_commands_do_not_execute_when_pasted():
     cwd = "/tmp/a b's $(touch pwned)"
     e = Ended("id$(x)", "claude", "t $(touch pwned) 'q'", cwd, 0, "orchestrator", "")
     parts = shlex.split(orchestrator_command(e, "/p q/claude"))
-    assert parts[0] == "TMUX_CLAUDE_CMD=/p q/claude --resume id$(x)"
+    assert parts[0] == "TMUX_CLAUDE_CMD='/p q/claude' --resume 'id$(x)'"
     assert parts[1] == "tmux-claude" and parts[-1] == cwd and len(parts) == 4
-    parts = shlex.split(agent_command(e, "claude", None, None))
-    assert parts == ["cd", cwd, "&&", "claude", "--resume", "id$(x)"]
+    parts = shlex.split(agent_command(e, "/p q/claude", None, None))
+    assert parts == ["cd", cwd, "&&", "/p q/claude", "--resume", "id$(x)"]
+
+
+def test_spaced_claude_cmd_survives_two_shell_levels():
+    e = Ended("id-1", "claude", "t", "/tmp/x", 0, "orchestrator", "")
+    parts = shlex.split(orchestrator_command(e, "/p q/claude"))
+    value = parts[0].split("=", 1)[1]
+    assert shlex.split(value) == ["/p q/claude", "--resume", "id-1"]
+
+
+def test_no_cwd_skipped_even_with_title(P):
+    assert "nocwd-title" not in titles(ended_today(P, set(), NOW))
 
 
 def test_agent_command_with_pane():
