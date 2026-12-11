@@ -31,8 +31,10 @@ tmux-claude() {
     fi
     dir=$(cd "$dir" && pwd)
 
-    cmd="$claude_cmd"
-    [ -n "$prompt" ] && cmd="$claude_cmd $(printf '%q' "$prompt")"
+    # -n names the Claude session after the tmux session: hooks pass it on as session_title,
+    # so the Harness dial and the session list show it instead of the folder name
+    cmd="$claude_cmd -n $(printf '%q' "$session")"
+    [ -n "$prompt" ] && cmd="$cmd $(printf '%q' "$prompt")"
     # trailing shell keeps the session alive after Claude exits
     tmux new-session -d -s "$session" -c "$dir" -n claude "$cmd; exec \${SHELL:-/bin/zsh} -l" || return
     echo "tmux-claude: started '$session' in $dir"

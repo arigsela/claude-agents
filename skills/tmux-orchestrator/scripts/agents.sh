@@ -94,11 +94,14 @@ refuse_if_input() {  # <pane_id> <name> <force>
 default_prompt() {
   local orch="$1" who="the orchestrator"
   [ -n "$orch" ] && who="the orchestrator session $orch"
-  printf '%s' "Read HANDOVER.md in this directory and follow it. Report to $who at every checkpoint: first load SendMessage with ToolSearch (query select:SendMessage) and send the report. If SendMessage is unavailable or fails, print the checkpoint block and wait at your prompt; the orchestrator reads your pane. Never answer permission prompts on the user's behalf."
+  printf '%s' "Read HANDOVER.md in this directory and follow it. Report to $who at every checkpoint: first load SendMessage with ToolSearch (query select:SendMessage) and send the report. If SendMessage is unavailable or fails, print the checkpoint block and wait at your prompt; the orchestrator reads your pane. Start every checkpoint with one status word: DONE, NEEDS_YES followed by the exact command, NEEDS_CONTEXT followed by the question, or BLOCKED followed by the reason. Never answer permission prompts on the user's behalf."
 }
 
+# launch_cmd <prompt> <agent-name>
+# -n names the Claude session <tmux session>-<agent>: hooks pass it on as session_title, so the
+# Harness dial shows it instead of the folder name, which several agents can share.
 launch_cmd() {  # a single command, so the shell execs it and tmux reports Claude as the pane's command
-  printf '%s %s' "$AGENT_CMD" "$(printf '%q' "$1")"
+  printf '%s -n %s %s' "$AGENT_CMD" "$(printf '%q' "$ORCH_SESSION-$2")" "$(printf '%q' "$1")"
 }
 
 cmd_layout() {
@@ -148,13 +151,13 @@ cmd_spawn() {
   if agent_rows | awk -F'\t' -v n="$name" '$2 == n {f=1} END {exit !f}'; then die "an agent named '$name' already exists. Use restart, or pick another name."; fi
   [ -n "$prompt" ] || prompt=$(default_prompt "$(orch_name)")
   if [ "$tab" = 1 ]; then
-    id=$(tmux new-window -d -t "$ORCH_SESSION:" -n "$name" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt")")
+    id=$(tmux new-window -d -t "$ORCH_SESSION:" -n "$name" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt" "$name")")
     tmux set -w -t "$id" remain-on-exit on
     tmux set -w -t "$id" pane-border-status top
     tmux set -w -t "$id" pane-border-format "$BORDER_FMT"
   else
     tmux set -w -t "$ORCH_WIN" remain-on-exit on
-    id=$(tmux split-window -d -h -t "$ORCH_PANE" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt")") ||
+    id=$(tmux split-window -d -h -t "$ORCH_PANE" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt" "$name")") ||
       die "no room for another pane. Use --tab, or make the terminal bigger."
   fi
   tmux set -p -t "$id" @agent "$name"
@@ -231,11 +234,11 @@ cmd_restart() {
   case "$st" in shell|dead) clear_hook_state "$id" ;; esac
   case "$st" in
     shell)
-      if [ "$fresh" = "--fresh" ]; then tmux send-keys -t "$id" -l -- "$AGENT_CMD $(printf '%q' "$prompt")"
+      if [ "$fresh" = "--fresh" ]; then tmux send-keys -t "$id" -l -- "$(launch_cmd "$prompt" "$name")"
       else tmux send-keys -t "$id" -l -- "$AGENT_CMD --continue"; fi
       tmux send-keys -t "$id" Enter ;;
     dead)
-      if [ "$fresh" = "--fresh" ]; then tmux respawn-pane -t "$id" -c "$dir" "$(launch_cmd "$prompt")"
+      if [ "$fresh" = "--fresh" ]; then tmux respawn-pane -t "$id" -c "$dir" "$(launch_cmd "$prompt" "$name")"
       else tmux respawn-pane -t "$id" -c "$dir" "$AGENT_CMD --continue"; fi ;;
     *) die "$name is still running Claude ($st). Stop it first: bash agents.sh stop $name" ;;
   esac

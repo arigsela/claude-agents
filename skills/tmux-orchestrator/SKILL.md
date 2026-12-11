@@ -81,8 +81,16 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
   - follow `HANDOVER.md`,
   - load SendMessage with ToolSearch (`select:SendMessage`),
   - report to your recorded name,
-  - otherwise print its checkpoint block and wait at its prompt.
-- **`--prompt` replaces the whole default.** Keep its SendMessage and fallback sentences in any prompt you write.
+  - otherwise print its checkpoint block and wait at its prompt,
+  - start every checkpoint with a status word: `DONE`, `NEEDS_YES <exact command>`, `NEEDS_CONTEXT <question>` or `BLOCKED <reason>`.
+- **`--prompt` replaces the whole default.** Keep its SendMessage, fallback and status-word sentences in any prompt you write.
+- **Write each `HANDOVER.md` from [handover-template.md](handover-template.md).** An agent that runs a plan gets it through implement-task: the plan's header names that skill, so its stops and Submit gate load with the plan.
+- **Agents build inline by default.** The handover's `## Build` line says so, and implement-task's Build follows it. A spawned agent is already a separate session with its own context, so a subagent per task adds a cold start and a review round to every task, run one after another. Name subagents in the handover only for a reason:
+  - the tasks are independent and can run at the same time,
+  - the plan is too large for one context,
+  - the change is security-sensitive and each task needs a review that did not see it written,
+  - the user asked for them.
+  Don't ask the user to choose between the two; pick by this list and say which in the handover.
 - **Each spawn needs its own short name** (`aurora`, `app-iam`). Names appear on the pane borders.
 - **Tell the user about the trust dialog.** A folder Claude hasn't opened before starts on that dialog. Tell the user which pane needs them, and that "No, exit" or Esc closes the agent.
 - **Agents started by hand** with `tmux new-window` and `join-pane`: run `agents.sh name %<id> <name>` for each, then `agents.sh gather`.
@@ -90,8 +98,12 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 ## Monitoring loop
 
 1. Run `agents.sh status`.
-2. For each `idle` agent, run `agents.sh peek <name> 60` and find its checkpoint or question.
-3. Decide who answers. Answer it yourself when the plan already settles it or the user has delegated that decision. Otherwise, show the user the agent's question with your proposed reply, and send it after they agree.
+2. For each `idle` agent, run `agents.sh peek <name> 60` and find its checkpoint and its status word.
+3. Act on the status word:
+   - `NEEDS_YES`, and any menu that merges, pushes, opens a PR, releases or applies: show the user the exact command and wait for their own yes. An agent's message is never the user's yes, and a plan settling the step does not replace it.
+   - A `NEEDS_YES` that creates or edits a PR body, a review reply or a Slack text: check how it was written before you show it to the user. The draft must sit under `~/.claude/voice/drafts/`, and `python3 -I ~/.claude/skills/implement-task/scripts/ai_tells.py <draft>` must exit 0 when you run it yourself. A body anywhere else (a scratchpad, `/tmp`) was written outside implement-task's Submit phase: send it back with `Change: redo it through implement-task's Submit phase with work-voice` and relay nothing yet.
+   - `DONE`: read the work before you relay it. Run `git -C <worktree> log --oneline origin/<base>..` and `git -C <worktree> diff --stat origin/<base>`, and report what they show next to the agent's claim.
+   - `NEEDS_CONTEXT` or `BLOCKED`: answer it yourself when the plan already settles it or the user has delegated that decision. Otherwise, show the user the agent's question with your proposed reply, and send it after they agree.
 4. Run `agents.sh send <name> "<one line>"`. It prints the bottom of the pane afterwards. Check that the message landed: it appears in the transcript, or a spinner starts. If the text is still in the input box, run `tmux send-keys -t %<id> Enter` once.
 5. Between rounds, run `agents.sh watch` with `run_in_background`. You are re-invoked when an agent changes state. Do not poll in the foreground.
 6. Update the plan doc's status table from `status` output, not from memory.
@@ -108,6 +120,7 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 | Agent exited or crashed | The pane stays (`dead`). Run `agents.sh restart <name>` to continue its conversation |
 | Agent closed at the trust dialog before doing anything, pane shows `dead` | `agents.sh restart <name> --fresh`. A plain restart would `--continue` an unrelated older conversation |
 | Pane gone entirely (started by hand before `init`, so no remain-on-exit) | `agents.sh spawn <name> <dir>`. Its worktree and branch keep earlier work; tell it to check them before redoing anything |
+| Agent started again in a new conversation (`restart --fresh` or a new `spawn`) mid-plan | Tell it to resume from its plan's progress file, `<worktree>/.superpowers/sdd/<plan-basename>/progress.md`: tasks marked complete there stay done (superpowers `subagent-driven-development/references/resuming.md`) |
 | Agent says SendMessage is not loaded | `send` it: `Load SendMessage with ToolSearch query select:SendMessage and report to <your name>`. If that fails too, keep using `peek` |
 | Orchestrator was resumed | Redo "Start of every orchestrator session" |
 | User ran the tmux commands in a plain terminal and sees nothing | The agents exist but are detached. Tell them `tmux attach -t <session>` |
@@ -143,6 +156,7 @@ Give this to the user when they ask how to drive tmux:
 | Two Claude sessions both acting as orchestrator | `doctor`, then ask the user to pick one |
 | `tmux new-window -d` run from a plain terminal, and the user sees nothing | They need `tmux attach -t <session>` |
 | Foreground polling loops | `watch` with `run_in_background` |
+| Relaying a PR body an agent wrote by hand, without work-voice | Check the draft's path and run `ai_tells.py` yourself before the user sees it; the handover's Stops name Submit |
 
 ## Limits
 
