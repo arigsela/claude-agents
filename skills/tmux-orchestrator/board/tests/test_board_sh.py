@@ -113,6 +113,31 @@ def test_start_ping_stop(env):
     assert token_text not in log
 
 
+def test_start_answers_on_both_loopbacks(env):
+    assert run(env, "start").returncode == 0
+    for addr in ("127.0.0.1", "::1"):
+        c = http.client.HTTPConnection(addr, PORT, timeout=5)
+        c.request("GET", "/healthz", headers={"Host": f"board.localhost:{PORT}"})
+        r = c.getresponse()
+        assert (r.status, r.read()) == (200, b"ok"), addr
+        c.close()
+
+
+def test_start_fails_when_ipv6_loopback_port_is_taken(env):
+    import socket
+    holder = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    holder.bind(("::1", PORT))
+    holder.listen()
+    try:
+        r = run({**env, "BOARD_WAIT_SECS": "3"}, "start")
+    finally:
+        holder.close()
+    assert r.returncode == 1 and "did not answer" in r.stderr
+    log = Path(env["BOARD_STATE_DIR"], "board.log").read_text()
+    assert f"board not started: cannot listen on ::1 port {PORT}" in log
+    assert run(env, "ping").returncode != 0
+
+
 def test_stop_refuses_when_launchd_manages_it(env):
     r = subprocess.run(["/bin/bash", str(BOARD_SH), "stop"], env={**env, "FAKE_LAUNCHD_LOADED": "1"},
                        capture_output=True, text=True)

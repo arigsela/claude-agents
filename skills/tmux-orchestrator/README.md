@@ -268,8 +268,11 @@ to change the port.
 
 Security model:
 
-- The server listens on `127.0.0.1` only. The page lives at `http://board.localhost:<port>`:
-  Chrome resolves every `*.localhost` name to this Mac by itself.
+- The server listens on loopback only, on both `127.0.0.1` and `[::1]`, because Chrome tries
+  `[::1]` first for `board.localhost`. If another process already holds the port on either
+  address, the board does not start: a browser could reach that process as the board. It logs
+  `board not started: cannot listen on ...` in `board.log`. The page lives at
+  `http://board.localhost:<port>`: Chrome resolves every `*.localhost` name to this Mac by itself.
 - A random token in `~/.claude/board/token` (mode 0600) is exchanged once for an `HttpOnly`,
   `SameSite=Strict` cookie scoped to `board.localhost`. Each time a window loads the
   board, the cookie is renewed for 30 days. The server reads the token once at startup. To

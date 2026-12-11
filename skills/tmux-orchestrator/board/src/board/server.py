@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -602,6 +603,32 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     return app
 
 
+LOOPBACK = ("127.0.0.1", "::1")  # both, never a wildcard: Chrome tries [::1] first for board.localhost
+
+
+def listen_sockets(port: int) -> list[socket.socket]:
+    """Bind the port on both loopback addresses, listening on neither yet. A process holding either one would get
+    the board's login link and cookie at the board's own origin, so a failed bind raises (naming the address)."""
+    socks: list[socket.socket] = []
+    try:
+        for addr in LOOPBACK:
+            family = socket.AF_INET6 if ":" in addr else socket.AF_INET
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            socks.append(sock)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # a restart may find old connections
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                sock.bind((addr, port))
+            except OSError as e:
+                raise OSError(e.errno, f"{addr} port {port}: {e.strerror}") from None
+    except OSError:
+        for sock in socks:
+            sock.close()
+        raise
+    return socks
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="board")
     default_port = int(os.environ.get("BOARD_PORT", DEFAULT_PORT))
@@ -611,8 +638,14 @@ def main(argv: list[str] | None = None) -> None:
         os.environ.pop(name, None)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        socks = listen_sockets(args.port)
+    except OSError as e:
+        log.error("board not started: cannot listen on %s. Another process holds it, and a browser could reach "
+                  "that process as the board; stop it or set BOARD_PORT", e.strerror)
+        sys.exit(1)
     token = load_or_create_token(state_dir(Path.home()))
     words = WordCache()
     app = make_app(token, args.port, lambda: collect(Path.home(), datetime.now(), words))
-    log.info("board listening on 127.0.0.1:%d, page http://%s/", args.port, page_host(args.port))
-    web.run_app(app, host="127.0.0.1", port=args.port, access_log=None, print=None)
+    log.info("board listening on 127.0.0.1 and [::1] port %d, page http://%s/", args.port, page_host(args.port))
+    web.run_app(app, sock=socks, access_log=None, print=None)

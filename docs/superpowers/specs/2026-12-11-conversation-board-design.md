@@ -277,7 +277,8 @@ A click starts a conversation, so this only ever happens from Ari's click.
 A browser terminal is a shell for anyone who can reach it.
 
 - **Network:** the server listens on `127.0.0.1` only, on a fixed port with an override.
-  The page is at `http://board.localhost:18490`, the server bound to loopback (Ari's decision 2026-12-11).
+  The page is at `http://board.localhost:18490`, the server bound to loopback (Ari's decision 2026-12-11): both
+  `127.0.0.1` and `::1`, and it refuses to start if either is taken.
 - **Token:**
   - On its first start, the server makes a random token and saves it `0600` in `~/.claude/board/token`. Later starts
     reuse it, so a cookie keeps working across server restarts. Deleting the file rotates it.

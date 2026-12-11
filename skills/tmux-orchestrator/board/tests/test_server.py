@@ -368,15 +368,82 @@ def test_stray_tmux_finds_no_server():
     assert f"{os.path.realpath(d)}/tmux-{os.getuid()}/default" in r.stderr  # it looked here, found nothing
 
 
+def _run_app_capture(monkeypatch) -> list:
+    ran = []
+
+    def fake(app, **kw):
+        ran.append(kw)
+        for sock in kw.get("sock", []):
+            sock.close()
+    monkeypatch.setattr(servermod.web, "run_app", fake)
+    return ran
+
+
 def test_main_drops_tmux_vars(monkeypatch):
     """Started from inside tmux, the board still talks to the default server, like its terminals do."""
     monkeypatch.setenv("TMUX", "/tmp/elsewhere/default,1,0")
     monkeypatch.setenv("TMUX_PANE", "%3")
-    ran = []
-    monkeypatch.setattr(servermod.web, "run_app", lambda app, **kw: ran.append(kw["port"]))
-    servermod.main(["--port", "18499"])
-    assert ran == [18499]
+    ran = _run_app_capture(monkeypatch)
+    servermod.main(["--port", str(free_port())])
+    assert len(ran) == 1
     assert "TMUX" not in os.environ and "TMUX_PANE" not in os.environ
+
+
+def test_main_binds_both_loopbacks_and_nothing_else(monkeypatch):
+    """Chrome tries [::1] first for board.localhost: the board must hold that address too."""
+    port = free_port()
+    names = []
+
+    def fake(app, **kw):
+        assert "host" not in kw and "port" not in kw
+        for sock in kw["sock"]:
+            names.append(sock.getsockname()[:2])
+            sock.close()
+    monkeypatch.setattr(servermod.web, "run_app", fake)
+    servermod.main(["--port", str(port)])
+    assert sorted(names) == [("127.0.0.1", port), ("::1", port)]
+
+
+def _hold(addr: str, port: int):
+    import socket
+    s = socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, socket.SOCK_STREAM)
+    s.bind((addr, port))
+    s.listen()
+    return s
+
+
+@pytest.mark.parametrize("taken", ["::1", "127.0.0.1"])
+def test_listen_sockets_refuse_a_taken_loopback(taken):
+    import socket
+    port = free_port()
+    holder = _hold(taken, port)
+    try:
+        with pytest.raises(OSError) as e:
+            servermod.listen_sockets(port)
+        assert taken in str(e.value) and str(port) in str(e.value)
+        other = "127.0.0.1" if taken == "::1" else "::1"
+        s = socket.socket(socket.AF_INET6 if ":" in other else socket.AF_INET, socket.SOCK_STREAM)
+        s.bind((other, port))  # nothing was left bound on the other address
+        s.close()
+    finally:
+        holder.close()
+
+
+def test_board_will_not_start_when_ipv6_loopback_port_is_taken(tmp_path):
+    """Another process on [::1]:<port> would get the login link and the cookie at the board's origin."""
+    import sys
+    port = free_port()
+    holder = _hold("::1", port)
+    try:
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+        env.update(HOME=str(tmp_path / "home"), BOARD_STATE_DIR=str(tmp_path / "state"))
+        r = subprocess.run([sys.executable, "-m", "board", "--port", str(port)], env=env, capture_output=True,
+                           text=True, timeout=60)
+    finally:
+        holder.close()
+    assert r.returncode == 1
+    assert f"board not started: cannot listen on ::1 port {port}" in r.stderr
+    assert "Traceback" not in r.stderr
 
 
 @pytest.fixture
