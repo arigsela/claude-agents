@@ -260,11 +260,14 @@ bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
 Security model:
 
 - The server listens on `127.0.0.1` only. A random token in `~/.claude/board/token` (mode 0600)
-  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. Deleting the
-  file rotates the token.
-- Every request and WebSocket needs the cookie. The `Host` must be `127.0.0.1:<port>`, a
+  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. The server
+  reads the token once at startup. To rotate it, run `board.sh stop`, delete the file, then run
+  `board.sh start`; under the LaunchAgent, run `board.sh uninstall`, delete the file, then
+  `board.sh install`.
+- Every API call and the WebSocket need the cookie, or the token as a `Bearer` header. Only
+  `/healthz`, `/login` and the static files are open. The `Host` must be `127.0.0.1:<port>`, a
   WebSocket's `Origin` must be the board's own, and the page cannot be framed. The page sends
-  only pane ids, session names and keystrokes, never a command line.
+  only pane ids, session names, Claude session ids and keystrokes, never a command line.
 - Residual risk: browsers do not isolate cookies by port. Every page you open at
   `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) receives the board's
   cookie. A server that logged it, and could also reach this Mac's loopback, would have a
@@ -284,7 +287,7 @@ A missing or invalid file leaves only `claude`, and the board logs one line.
 
 Limits:
 
-- Elicitation dialogs (question forms) show as needs-you, but you answer them in the terminal.
+- Most elicitation dialogs (question forms) show as needs-you, but you answer them in the terminal.
 - A conversation running outside tmux is listed, marked "outside tmux", and cannot be opened in
   the app. Use its own terminal tab.
 - The window size follows the client used last. If Ghostty is attached to the same session as
