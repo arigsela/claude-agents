@@ -1,6 +1,6 @@
 #!/bin/bash
 # board.sh: start, stop, open and install the conversation board (bash 3.2).
-#   ping | start | stop | status | open [session] | install | uninstall
+#   ping | start | stop | status | open [session] | login | install | uninstall
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -93,6 +93,25 @@ cmd_status() {
   fi
 }
 
+# A Chrome app window at the login link: the server sets the cookie, which the installed app shares.
+open_login() {
+  open -na "Google Chrome" --args --app="$BASE/login?t=$1"
+}
+
+# True while the server knows the cookie it last set is good for an hour or more. It can't see the browser's
+# cookies, so after a restart, or 30 days without opening the board, this is false.
+cookie_fresh() {
+  curl -fsS --max-time 2 -H "Authorization: Bearer $1" "$BASE/api/cookie" 2>/dev/null | grep -q '"fresh": *true'
+}
+
+cmd_login() {
+  local token
+  cmd_start
+  token=$(cat "$STATE/token")
+  [ "${BOARD_NO_WINDOW:-}" = 1 ] && return 0
+  open_login "$token"
+}
+
 cmd_open() {
   local session=${1:-} token
   cmd_start
@@ -105,10 +124,11 @@ cmd_open() {
   fi
   [ "${BOARD_NO_WINDOW:-}" = 1 ] && return 0
   local app="$HOME/Applications/Chrome Apps.localized/Conversation board.app"
-  if [ -d "$app" ]; then
+  # The installed app can't be handed the login link: open it only while its cookie is known good, else log in
+  if [ -d "$app" ] && cookie_fresh "$token"; then
     open "$app"
   else
-    open -na "Google Chrome" --args --app="$BASE/login?t=$token"
+    open_login "$token"
   fi
 }
 
@@ -207,7 +227,8 @@ case "${1:-open}" in
   stop) cmd_stop ;;
   status) cmd_status ;;
   open) cmd_open "${2:-}" ;;
+  login) cmd_login ;;
   install) cmd_install ;;
   uninstall) cmd_uninstall ;;
-  *) echo "usage: board.sh ping|start|stop|status|open [session]|install|uninstall" >&2; exit 2 ;;
+  *) echo "usage: board.sh ping|start|stop|status|open [session]|login|install|uninstall" >&2; exit 2 ;;
 esac

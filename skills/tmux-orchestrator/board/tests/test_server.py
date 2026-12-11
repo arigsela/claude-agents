@@ -80,8 +80,47 @@ async def test_login_sets_cookie_and_redirects(client):
     r = await client.get(f"/login?t={TOKEN}", allow_redirects=False)
     assert r.status == 302 and r.headers["Location"] == "/"
     c = r.headers["Set-Cookie"]
-    for part in ("board_auth=", "HttpOnly", "SameSite=Strict", "Max-Age=2592000", "Path=/"):
+    for part in COOKIE_PARTS:
         assert part in c
+
+
+COOKIE_PARTS = ("board_auth=", "HttpOnly", "SameSite=Strict", "Max-Age=2592000", "Path=/")
+
+
+async def test_index_refreshes_the_cookie(client):
+    """Each load of the page slides the cookie another 30 days: an app opened monthly never locks out."""
+    r = await client.get("/", headers=COOKIE)
+    assert r.status == 200
+    c = r.headers["Set-Cookie"]
+    assert f"board_auth={TOKEN}" in c
+    for part in COOKIE_PARTS:
+        assert part in c
+
+
+async def test_page_401_explains_login_without_any_token(client):
+    for h in ({}, {"Cookie": "board_auth=zzz-secret-probe"}):
+        r = await client.get("/", headers=h, allow_redirects=False)
+        body = await r.text()
+        assert r.status == 401 and r.content_type == "text/html"
+        assert "bash ~/.claude/skills/tmux-orchestrator/board/board.sh login" in body
+        assert TOKEN not in body and "zzz-secret-probe" not in body
+        assert r.headers["Cache-Control"] == "no-store" and "Set-Cookie" not in r.headers
+    r = await client.get("/api/board")  # API calls stay a plain 401
+    assert r.status == 401 and r.content_type == "text/plain" and await r.text() == "unauthorized"
+
+
+async def test_cookie_state_for_board_sh(client, monkeypatch):
+    """board.sh opens the installed app only while the server knows it set a cookie that is still good."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(servermod, "_wall", lambda: now[0])
+    assert (await client.get("/api/cookie", headers=COOKIE)).status == 403  # bearer only
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
+    await client.get(f"/login?t={TOKEN}", allow_redirects=False)
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
+    now[0] += 30 * 24 * 3600 - 3599  # under an hour left: too close to call
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
+    await client.get("/", headers=COOKIE)  # the page loads: slid another 30 days
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
 
 
 async def test_bad_token_403_no_echo(client):
@@ -169,13 +208,16 @@ async def test_static_serving(client, monkeypatch, tmp_path):
     (tmp_path / "static").mkdir()
     (tmp_path / "index.html").write_bytes(b"<html>idx</html>")
     (tmp_path / "sw.js").write_bytes(b"// sw")
+    (tmp_path / "relogin.html").write_bytes(b"<html>log in</html>")
     (tmp_path / "static" / "x.js").write_bytes(b"var x;")
     (tmp_path.parent / "secret.txt").write_bytes(b"outside")
     monkeypatch.setattr("board.server.STATIC_DIR", tmp_path)
     r = await client.get("/", headers=COOKIE)
     assert r.status == 200 and await r.read() == b"<html>idx</html>"
     assert r.headers["Cache-Control"] == "no-store"
-    assert (await client.get("/")).status == 401
+    client.session.cookie_jar.clear()  # GET / just refreshed the cookie into the client's jar
+    r = await client.get("/")
+    assert r.status == 401 and await r.read() == b"<html>log in</html>"
     r = await client.get("/sw.js")
     assert r.status == 200 and await r.read() == b"// sw"
     r = await client.get("/static/static/x.js")
@@ -195,8 +237,8 @@ async def test_security_headers_on_every_response(client):
         "X-Content-Type-Options": "nosniff",
     }
     responses = [
+        await client.get("/", allow_redirects=False),  # first: GET / with the cookie puts it in the client's jar
         await client.get("/", headers=COOKIE),
-        await client.get("/", allow_redirects=False),
         await client.get("/api/board", headers=COOKIE),
         await client.get("/login?t=bad"),
         await client.get(f"/login?t={TOKEN}", allow_redirects=False),
@@ -205,7 +247,7 @@ async def test_security_headers_on_every_response(client):
         await client.get("/static/none.js"),
         await client.get("/nope", headers=COOKIE),
     ]
-    assert [r.status for r in responses][5:7] == [200, 421]
+    assert [r.status for r in responses][:2] == [401, 200] and [r.status for r in responses][5:7] == [200, 421]
     for r in responses:
         for k, v in want.items():
             assert r.headers.get(k) == v, (r.status, k)
@@ -713,7 +755,7 @@ async def test_manifest_public(client):
 
 
 def test_real_static_has_no_hardcoded_origin():
-    for name in ("app.js", "index.html", "offline.html", "sw.js"):
+    for name in ("app.js", "index.html", "offline.html", "relogin.html", "sw.js"):
         text = (REAL_STATIC / name).read_text()
         assert "127.0.0.1" not in text and "localhost" not in text and "innerHTML" not in text, name
 

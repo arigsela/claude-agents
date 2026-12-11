@@ -244,7 +244,15 @@ bash ~/.claude/skills/tmux-orchestrator/board/board.sh open
 ```
 
 Then choose Install from Chrome's window menu to get a Dock icon. After that, `open` opens the
-installed app. `board.sh` with no command does the same as `open`.
+installed app while the server knows its login cookie is good. Otherwise it opens a window
+through the login link again, which logs the installed app in too. `board.sh` with no command
+does the same as `open`.
+
+If a board window says to log in again, run this; it opens the board through the login link:
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh login
+```
 
 Start it at login (a LaunchAgent that restarts the server if it stops), or remove that again:
 
@@ -260,10 +268,11 @@ bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
 Security model:
 
 - The server listens on `127.0.0.1` only. A random token in `~/.claude/board/token` (mode 0600)
-  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. The server
-  reads the token once at startup. To rotate it, run `board.sh stop`, delete the file, then run
-  `board.sh start`; under the LaunchAgent, run `board.sh uninstall`, delete the file, then
-  `board.sh install`.
+  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie. Each time a window loads the
+  board, the cookie is renewed for 30 days. The server reads the token once at startup. To
+  rotate it, run `board.sh stop`, delete the file, then run `board.sh start`; under the
+  LaunchAgent, run `board.sh uninstall`, delete the file, then `board.sh install`. Then run
+  `board.sh login`.
 - Every API call and the WebSocket need the cookie, or the token as a `Bearer` header. Only
   `/healthz`, `/login` and the static files are open. The `Host` must be `127.0.0.1:<port>`, a
   WebSocket's `Origin` must be the board's own, and the page cannot be framed. The page sends

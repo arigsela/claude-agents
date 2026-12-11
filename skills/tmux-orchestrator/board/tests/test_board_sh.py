@@ -25,6 +25,9 @@ if [ "$1" = print ] && [ -n "${FAKE_LAUNCHD_LOADED:-}" ]; then exit 0; fi
 [ "$1" = print ] && exit 113
 exit 0
 """
+FAKE_OPEN = """#!/bin/bash
+echo "$@" >>"$FAKE_OPEN_LOG"
+"""
 FAKE_UV = """#!/bin/bash
 if [ "$1" = sync ]; then echo "$@" >>"$FAKE_UV_LOG"; exit 0; fi
 exec "$REAL_UV" "$@"
@@ -36,7 +39,7 @@ def env(tmp_path, isolated_tmux, monkeypatch):
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     real_uv = subprocess.run(["bash", "-c", "command -v uv"], capture_output=True, text=True).stdout.strip()
-    for name, body in (("launchctl", FAKE_LAUNCHCTL), ("uv", FAKE_UV)):
+    for name, body in (("launchctl", FAKE_LAUNCHCTL), ("uv", FAKE_UV), ("open", FAKE_OPEN)):
         (fakebin / name).write_text(body)
         (fakebin / name).chmod(0o755)
     (fakebin / "claude").write_text("#!/bin/bash\n")
@@ -55,6 +58,7 @@ def env(tmp_path, isolated_tmux, monkeypatch):
         "LAUNCH_AGENTS_DIR": str(tmp_path / "LaunchAgents"),
         "FAKE_LAUNCHCTL_LOG": str(tmp_path / "launchctl.log"),
         "FAKE_UV_LOG": str(tmp_path / "uv.log"),
+        "FAKE_OPEN_LOG": str(tmp_path / "open.log"),
         "REAL_UV": real_uv,
     }
     yield e
@@ -156,6 +160,53 @@ def test_open_session_posts_focus(env, isolated_tmux, live_claude):
 
     focus = asyncio.run(listen())
     assert focus == {"type": "focus", "pane": pane}
+
+
+def opened(env) -> list[str]:
+    p = Path(env["FAKE_OPEN_LOG"])
+    return p.read_text().splitlines() if p.exists() else []
+
+
+def windowed(env) -> dict:
+    """Without BOARD_NO_WINDOW: windows go to the fake `open` on PATH, never to a real Chrome."""
+    e = {k: v for k, v in env.items() if k != "BOARD_NO_WINDOW"}
+    assert subprocess.run(["bash", "-c", "command -v open"], env=e, capture_output=True, text=True).stdout.strip() \
+        == str(Path(env["FAKE_OPEN_LOG"]).parent / "fakebin" / "open")
+    return e
+
+
+def test_login_no_window(env):
+    r = run(env, "login")
+    assert r.returncode == 0, r.stderr
+    assert run(env, "ping").stdout.strip() == "ok"  # login starts the server first
+    token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
+    assert token not in r.stdout + r.stderr and opened(env) == []
+
+
+def test_login_opens_chrome_at_the_login_link(env):
+    e = windowed(env)
+    r = run(e, "login")
+    assert r.returncode == 0, r.stderr
+    token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
+    assert token not in r.stdout + r.stderr
+    assert opened(env) == [f"-na Google Chrome --args --app=http://127.0.0.1:{PORT}/login?t={token}"]
+
+
+def test_open_installed_app_only_while_the_cookie_is_known_good(env):
+    """The installed app can't be handed the login link: until the server has set a cookie, open logs in."""
+    e = windowed(env)
+    app = Path(env["HOME"], "Applications", "Chrome Apps.localized", "Conversation board.app")
+    app.mkdir(parents=True)
+    assert run(e, "open").returncode == 0
+    token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
+    assert opened(env) == [f"-na Google Chrome --args --app=http://127.0.0.1:{PORT}/login?t={token}"]
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+    c.request("GET", f"/login?t={token}")  # what that window does: the server sets the cookie
+    assert c.getresponse().status == 302
+    c.close()
+    assert run(e, "open").returncode == 0
+    assert opened(env)[1:] == [str(app)]
 
 
 def test_open_unknown_session_fails(env):

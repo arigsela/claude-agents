@@ -35,7 +35,9 @@ RESUME_WAIT = 5.0      # seconds a resumed root pane gets to appear in the board
 OPEN_WAIT = 8.0        # seconds /api/open waits for a new session to appear (board.sh's curl allows 15)
 MAX_COLS = MAX_ROWS = 1000
 PENDING_FOCUS_TTL = 60.0  # seconds a focus from /api/open waits for a page to connect
+COOKIE_MARGIN = 3600.0    # seconds of life a cookie must have left for board.sh to count on it
 _clock = time.monotonic
+_wall = time.time         # cookie ages: wall time, which counts the time the Mac slept
 T = TypeVar("T")
 
 LOGIN_HELP = (
@@ -57,6 +59,9 @@ async def guard(request: web.Request, handler):
         return await handler(request)
     token = app[CTX].token
     if not authed(request, token):
+        if request.path == "/" and request.method in ("GET", "HEAD"):  # a window opening the board: say how
+            return web.Response(status=401, text=(STATIC_DIR / "relogin.html").read_text(),
+                                content_type="text/html", headers=NO_STORE)
         return web.Response(status=401, text="unauthorized", headers=NO_STORE)
     # Cookies ride along on cross-site requests; Bearer headers do not.
     needs_origin = (request.method not in ("GET", "HEAD", "OPTIONS")
@@ -85,12 +90,17 @@ async def healthz(request: web.Request) -> web.Response:
     return web.Response(text="ok")
 
 
+def _set_cookie(app: web.Application, resp: web.StreamResponse) -> None:
+    """Issue the login cookie (again): 30 days from now. The server notes when it runs out, for board.sh."""
+    resp.set_cookie(COOKIE, app[CTX].token, max_age=COOKIE_MAX_AGE, path="/", httponly=True, samesite="Strict")
+    app[CTX].cookie_until = _wall() + COOKIE_MAX_AGE
+
+
 async def login(request: web.Request) -> web.Response:  # redirects by raising
     if not token_matches(request.query.get("t"), request.app[CTX].token):
         return web.Response(status=403, text=LOGIN_HELP, headers=NO_STORE)
     resp = web.HTTPFound("/")
-    resp.set_cookie(COOKIE, request.app[CTX].token, max_age=COOKIE_MAX_AGE, path="/",
-                    httponly=True, samesite="Strict")
+    _set_cookie(request.app, resp)
     raise resp
 
 
@@ -102,7 +112,17 @@ def _file(relative: str, headers: dict | None = None) -> web.StreamResponse:
 
 
 async def index(request: web.Request) -> web.StreamResponse:
-    return _file("index.html", NO_STORE)
+    resp = _file("index.html", NO_STORE)
+    _set_cookie(request.app, resp)  # sliding: a board opened at least monthly stays logged in
+    return resp
+
+
+async def api_cookie(request: web.Request) -> web.Response:
+    """board.sh: is the browser's cookie known good? The installed app can't be handed the login link."""
+    app = request.app
+    if not bearer_ok(request, app[CTX].token):
+        return web.json_response({"error": "bearer only"}, status=403, headers=NO_STORE)
+    return web.json_response({"fresh": app[CTX].cookie_until - _wall() > COOKIE_MARGIN}, headers=NO_STORE)
 
 
 def _static_root(name: str):
@@ -546,11 +566,12 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
                                claude_cmds=claude_cmds, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,
-                               resume_lock=asyncio.Lock())
+                               resume_lock=asyncio.Lock(), cookie_until=0.0)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/login", login)
     app.router.add_get("/", index)
     app.router.add_get("/api/board", api_board)
+    app.router.add_get("/api/cookie", api_cookie)
     app.router.add_get("/ws", ws_handler)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/resume", api_resume)
