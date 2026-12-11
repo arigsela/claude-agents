@@ -1,3 +1,10 @@
+import os
+import shutil
+import subprocess
+import tempfile
+
+import pytest
+
 from board.tmuxdata import list_panes, pane_states
 
 
@@ -25,3 +32,28 @@ def test_pane_states_vanished_pane(isolated_tmux):
 
 def test_pane_states_empty():
     assert pane_states({}) == {}
+
+
+@pytest.fixture
+def elsewhere(isolated_tmux):
+    """A second private tmux server; yields the TMUX value of a client inside it."""
+    d = tempfile.mkdtemp(prefix="bt", dir="/tmp")
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    env["TMUX_TMPDIR"] = d
+    subprocess.run(["tmux", "new-session", "-d", "-s", "other"], env=env, capture_output=True)
+    sock = subprocess.run(["tmux", "display", "-p", "#{socket_path}"], env=env, capture_output=True,
+                          text=True).stdout.strip()
+    assert sock
+    yield f"{sock},1,0"
+    subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_list_panes_and_states_ignore_tmux_of_another_server(isolated_tmux, elsewhere, monkeypatch):
+    """The board runs on the default socket, like its terminal (TMUX is dropped), whoever started it."""
+    t = isolated_tmux
+    pane = t.run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:", "cat").strip()
+    monkeypatch.setenv("TMUX", elsewhere)
+    monkeypatch.setenv("TMUX_PANE", "%0")
+    assert {p.session for p in list_panes()} == {"t"}
+    assert pane_states({pane: ""}) == {pane: "idle"}  # the other server has no such pane: it would read dead

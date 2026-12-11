@@ -1,4 +1,5 @@
 """tmux panes and their states."""
+import os
 import subprocess
 from dataclasses import dataclass
 
@@ -8,6 +9,12 @@ _FIELDS = ["#{pane_id}", "#{session_name}", "#{window_id}", "#{window_index}", "
            "#{@agent}", "#{@state}", "#{@from}", "#{@since}", "#{pane_title}", "#{pane_dead}",
            "#{pane_current_command}", "#{pane_current_path}"]
 _FMT = "\t".join(_FIELDS)
+
+
+def tmux_env() -> dict[str, str]:
+    """The environment for every tmux call: without TMUX and TMUX_PANE, so the board always uses the default
+    socket (for TMUX_TMPDIR), whichever tmux started it, and an attach is not refused as nested."""
+    return {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
 
 
 @dataclass(frozen=True)
@@ -29,7 +36,8 @@ class Pane:
 
 def list_panes() -> list[Pane]:
     try:
-        r = subprocess.run(["tmux", "list-panes", "-a", "-F", _FMT], capture_output=True, text=True)
+        r = subprocess.run(["tmux", "list-panes", "-a", "-F", _FMT], capture_output=True, text=True,
+                           env=tmux_env())
     except OSError:
         return []
     if r.returncode != 0:
@@ -49,7 +57,8 @@ def pane_states(claude_status: dict[str, str]) -> dict[str, str]:
         return {}
     args = [f"{pid}={status}" for pid, status in claude_status.items()]
     try:
-        r = subprocess.run(["/bin/bash", str(SCRIPTS_DIR / "pane-state.sh"), *args], capture_output=True, text=True)
+        r = subprocess.run(["/bin/bash", str(SCRIPTS_DIR / "pane-state.sh"), *args], capture_output=True, text=True,
+                           env=tmux_env())
     except OSError:
         return {}
     if r.returncode != 0:

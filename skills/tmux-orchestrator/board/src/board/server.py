@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +33,8 @@ NO_STORE = {"Cache-Control": "no-store"}
 OUTBOX_MAX = 32        # text frames queued for one page; a page this far behind has stopped reading
 RESUME_WAIT = 5.0      # seconds a resumed root pane gets to appear in the board before focus is sent
 MAX_COLS = MAX_ROWS = 1000
+PENDING_FOCUS_TTL = 60.0  # seconds a focus from /api/open waits for a page to connect
+_clock = time.monotonic
 
 LOGIN_HELP = (
     "Board login failed.\n"
@@ -266,7 +269,7 @@ async def focus_pages(app: web.Application, pane: str) -> None:
     if app[CTX].clients:
         await broadcast(app, _focus(pane))
     else:
-        app[CTX].pending_focus = _focus(pane)
+        app[CTX].pending_focus = (_focus(pane), _clock())
 
 
 def openable_row(board: Board | None, pane) -> Row | None:
@@ -324,8 +327,8 @@ async def do_resume(app: web.Application, session_id) -> str:
         try:
             session = await asyncio.to_thread(resume_orchestrator, session_id, target.title, target.cwd,
                                               claude_cmd, target.pane)
-        except ResumeConflict:
-            log.info("resume refused, already running: %s", label)
+        except ResumeConflict as e:
+            log.info("resume refused, %s: %s", e.reason, label)
             raise
         pane = await asyncio.to_thread(root_pane_of, session, target.pane)
     if pane is None:
@@ -372,8 +375,8 @@ async def page_resume(app: web.Application, conn: Conn, session_id) -> None:
     except UnknownSession:
         conn.post(_error("unknown session"))
         return
-    except ResumeConflict:
-        conn.post(_error("already running"))
+    except ResumeConflict as e:
+        conn.post(_error(e.reason))
         return
     except Exception as e:  # noqa: BLE001
         log.warning("resume failed: %s", type(e).__name__)
@@ -409,9 +412,9 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
         text = snapshot(app)
         if text is not None:
             conn.post(text)
-        if app[CTX].pending_focus is not None:
-            conn.post(app[CTX].pending_focus)
-            app[CTX].pending_focus = None
+        pending, app[CTX].pending_focus = app[CTX].pending_focus, None
+        if pending is not None and _clock() - pending[1] <= PENDING_FOCUS_TTL:
+            conn.post(pending[0])
         app[CTX].clients.add(conn)
         async for msg in ws:
             if msg.type == WSMsgType.BINARY:
@@ -476,8 +479,8 @@ async def api_resume(request: web.Request) -> web.Response:
         pane = await do_resume(app, body.get("session_id"))
     except UnknownSession:
         return web.json_response({"error": "unknown session"}, status=404, headers=NO_STORE)
-    except ResumeConflict:
-        return web.json_response({"error": "already running"}, status=409, headers=NO_STORE)
+    except ResumeConflict as e:
+        return web.json_response({"error": e.reason}, status=409, headers=NO_STORE)
     except Exception as e:  # noqa: BLE001
         log.warning("resume failed: %s", type(e).__name__)
         return web.json_response({"error": "resume failed"}, status=500, headers=NO_STORE)
@@ -556,6 +559,8 @@ def main(argv: list[str] | None = None) -> None:
     default_port = int(os.environ.get("BOARD_PORT", DEFAULT_PORT))
     parser.add_argument("--port", type=int, default=default_port)
     args = parser.parse_args(argv)
+    for name in ("TMUX", "TMUX_PANE"):  # started from a tmux pane: still the default socket, never nested
+        os.environ.pop(name, None)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     token = load_or_create_token(state_dir(Path.home()))

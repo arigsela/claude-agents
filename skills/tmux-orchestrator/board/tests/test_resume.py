@@ -9,7 +9,7 @@ import pytest
 from board.ended import tmux_safe_name
 from board.resume import ResumeConflict, resume_command, resume_orchestrator, root_pane_of
 
-TITLE = """orch a $(touch pwned2) "q" 'x'"""
+TITLE = """orch a $(touch pwned2) "q" 'x' #H"""
 FAKE = """#!/bin/sh
 printf '%s\\n' "$@" > "$(dirname "$0")/ran"
 printf 'ARG<%s>\\n' "$@"
@@ -35,14 +35,21 @@ def fake(isolated_tmux):
     t.run("set-environment", "-g", "SHELL", "/bin/sh")
     t.run("set", "-g", "remain-on-exit", "on")
     root = Path(t.tmpdir)
-    work = root / "work dir"
+    work = root / "work #H dir"  # tmux format-expands -c: #H would become the host name
     work.mkdir()
+    other = root / "other dir"
+    other.mkdir()
     bindir = root / "my bin $(touch pwned)"
     bindir.mkdir()
     cmd = bindir / "fake claude"
     cmd.write_text(FAKE)
     cmd.chmod(0o755)
-    return SimpleNamespace(t=t, cmd=str(cmd), ran=bindir / "ran", work=work)
+    return SimpleNamespace(t=t, cmd=str(cmd), ran=bindir / "ran", work=work, other=other)
+
+
+def esc(path) -> str:
+    """A folder for tmux -c in test setup: tmux expands formats there, ## is a literal #."""
+    return str(path).replace("#", "##")
 
 
 def pane_of(t, target: str) -> str:
@@ -80,10 +87,10 @@ def test_resume_command_quotes_every_word():
 def test_resume_in_place_respawns_dead_root(fake, root):
     t = fake.t
     if root == "dead":
-        t.run("new-session", "-d", "-s", "orch-a", "-c", str(fake.work), "true")
+        t.run("new-session", "-d", "-s", "orch-a", "-c", esc(fake.other), "true")
         until(lambda: t.run("display", "-p", "-t", "orch-a", "#{pane_dead}").strip() == "1")
     else:
-        t.run("new-session", "-d", "-s", "orch-a", "-c", str(fake.work), "/bin/sh")
+        t.run("new-session", "-d", "-s", "orch-a", "-c", esc(fake.other), "/bin/sh")
         until(lambda: at_shell(t, "orch-a"))
     pane = pane_of(t, "orch-a")
     assert resume_orchestrator("sid-1", TITLE, str(fake.work), fake.cmd, pane) == "orch-a"
@@ -109,10 +116,10 @@ def test_resume_root_pane_gone_starts_new_session(fake):
 
 def test_resume_existing_session_by_name_uses_orchestrator_pane(fake):
     t = fake.t
-    t.run("new-session", "-d", "-s", "orch-c", "-c", str(fake.work), "cat")
+    t.run("new-session", "-d", "-s", "orch-c", "-c", esc(fake.work), "cat")
     agent = pane_of(t, "orch-c")
     t.run("set", "-p", "-t", agent, "@agent", "agent1")
-    root = t.run("split-window", "-P", "-F", "#{pane_id}", "-t", "orch-c", "-c", str(fake.work), "/bin/sh").strip()
+    root = t.run("split-window", "-P", "-F", "#{pane_id}", "-t", "orch-c", "-c", esc(fake.work), "/bin/sh").strip()
     t.run("set", "-p", "-t", root, "@agent", "orchestrator")
     until(lambda: at_shell(t, root))
     assert root_pane_of("orch-c") == root
@@ -125,14 +132,40 @@ def test_resume_existing_session_by_name_uses_orchestrator_pane(fake):
 
 def test_resume_conflict_when_root_running(fake):
     t = fake.t
-    t.run("new-session", "-d", "-s", "orch-b", "-c", str(fake.work), "cat")
+    t.run("new-session", "-d", "-s", "orch-b", "-c", esc(fake.work), "cat")
     pane = pane_of(t, "orch-b")
     pid = t.run("display", "-p", "-t", pane, "#{pane_pid}").strip()
-    with pytest.raises(ResumeConflict):
+    with pytest.raises(ResumeConflict) as e1:
         resume_orchestrator("sid-3", "orch-b", str(fake.work), fake.cmd, pane)
-    with pytest.raises(ResumeConflict):
+    with pytest.raises(ResumeConflict) as e2:
         resume_orchestrator("sid-3", "orch-b", str(fake.work), fake.cmd, None)  # found by name
+    assert e1.value.reason == e2.value.reason == "already running"
     time.sleep(0.2)
     assert not fake.ran.exists()
     assert t.run("display", "-p", "-t", pane, "#{pane_pid}").strip() == pid
     assert names(t) == {"t", "orch-b"}
+
+
+def test_resume_refuses_same_name_session_started_elsewhere(fake):
+    """Not in the board and not started in the conversation's folder: someone else's session. Leave it."""
+    t = fake.t
+    t.run("new-session", "-d", "-s", "orch-d", "-c", esc(fake.other), "/bin/sh")
+    pane = pane_of(t, "=orch-d:")
+    until(lambda: at_shell(t, pane))
+    pid = t.run("display", "-p", "-t", pane, "#{pane_pid}").strip()
+    with pytest.raises(ResumeConflict) as e:
+        resume_orchestrator("sid-5", "orch-d", str(fake.work), fake.cmd, None)
+    assert e.value.reason == "name in use"
+    time.sleep(0.2)
+    assert not fake.ran.exists()
+    assert t.run("display", "-p", "-t", pane, "#{pane_pid}").strip() == pid
+    assert names(t) == {"t", "orch-d"}
+
+
+def test_resume_same_name_session_started_in_folder_respawns(fake):
+    t = fake.t
+    t.run("new-session", "-d", "-s", "orch-e", "-c", esc(fake.work), "/bin/sh")
+    pane = pane_of(t, "=orch-e:")
+    until(lambda: at_shell(t, pane))
+    assert resume_orchestrator("sid-6", "orch-e", str(fake.work), fake.cmd, None) == "orch-e"
+    assert_resumed(fake, pane, "sid-6", "orch-e")

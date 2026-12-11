@@ -8,6 +8,8 @@ import struct
 import termios
 from contextlib import suppress
 
+from .tmuxdata import tmux_env
+
 PANE_RE = re.compile(r"%\d+")
 READ_CHUNK = 65536
 MAX_BUFFER = 256 * 1024     # unread terminal output; reading pauses above this until read() drains it
@@ -18,13 +20,6 @@ DETACH_TIMEOUT = 2.0
 
 class TermError(Exception):
     """The tmux client could not start, or could not show a pane."""
-
-
-def tmux_env() -> dict[str, str]:
-    """The current environment without TMUX and TMUX_PANE (tmux refuses to nest), with a 256-colour TERM."""
-    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
-    env["TERM"] = "xterm-256color"
-    return env
 
 
 async def run_tmux(*args: str, timeout: float = 5.0) -> tuple[int, str]:
@@ -79,7 +74,7 @@ class TmuxClient:
             # A new session, so the pty is no controlling terminal: resize() signals the client itself.
             self._proc = await asyncio.create_subprocess_exec(
                 "tmux", "attach", "-t", f"={session}", stdin=slave, stdout=slave, stderr=slave,
-                env=tmux_env(), start_new_session=True)
+                env={**tmux_env(), "TERM": "xterm-256color"}, start_new_session=True)
         except BaseException:
             os.close(master)
             raise

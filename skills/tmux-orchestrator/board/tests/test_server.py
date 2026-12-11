@@ -1,5 +1,9 @@
 import asyncio
+import os
+import shutil
 import socket
+import subprocess
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -237,11 +241,41 @@ exec sleep 30
 
 @pytest.fixture(autouse=True)
 def no_real_tmux_or_profiles(monkeypatch, tmp_path):
-    """Any tmux call outside isolated_tmux finds no server; profiles come from an empty state dir."""
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "no-tmux"))
+    """A stray tmux call outside isolated_tmux finds no server; profiles come from an empty state dir.
+
+    The folder must exist and be short: tmux skips a TMUX_TMPDIR it cannot resolve and falls back to /tmp,
+    which is Ari's real server.
+    """
+    d = tempfile.mkdtemp(prefix="bt", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", d)
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setenv("BOARD_STATE_DIR", str(tmp_path / "state"))
+    yield
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    env["TMUX_TMPDIR"] = d
+    subprocess.run(["tmux", "kill-server"], env=env, capture_output=True)  # in case anything started one
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_stray_tmux_finds_no_server():
+    d = os.environ["TMUX_TMPDIR"]
+    # Checked before running tmux at all: otherwise this very call would reach the default server.
+    assert os.path.isdir(d) and len(f"{os.path.realpath(d)}/tmux-{os.getuid()}/default") < 104
+    r = subprocess.run(["tmux", "list-sessions"], capture_output=True, text=True)
+    assert r.returncode != 0 and r.stdout == ""
+    assert f"{os.path.realpath(d)}/tmux-{os.getuid()}/default" in r.stderr  # it looked here, found nothing
+
+
+def test_main_drops_tmux_vars(monkeypatch):
+    """Started from inside tmux, the board still talks to the default server, like its terminals do."""
+    monkeypatch.setenv("TMUX", "/tmp/elsewhere/default,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%3")
+    ran = []
+    monkeypatch.setattr(servermod.web, "run_app", lambda app, **kw: ran.append(kw["port"]))
+    servermod.main(["--port", "18499"])
+    assert ran == [18499]
+    assert "TMUX" not in os.environ and "TMUX_PANE" not in os.environ
 
 
 @pytest.fixture
@@ -573,3 +607,45 @@ async def test_dropped_page_is_cleaned_up(client):
     m = await asyncio.wait_for(ws.receive(), 3)
     assert m.type.name in ("CLOSE", "CLOSING", "CLOSED", "ERROR")
     await until(lambda: not client.app[CTX].clients)
+
+
+async def test_resume_refuses_name_in_use(fake_claude, make_client, source):
+    """An ended conversation whose name matches someone else's session (not in the board, other folder)."""
+    t = fake_claude.t
+    other = Path(t.tmpdir) / "other"
+    other.mkdir()
+    t.run("new-session", "-d", "-s", "orch-x", "-c", str(other), "/bin/sh")
+    pane = t.run("display", "-p", "-t", "=orch-x:", "#{pane_id}").strip()
+    await until(lambda: t.run("display", "-p", "-t", pane, "#{pane_current_command}").strip() in ("sh", "bash"))
+    pid = t.run("display", "-p", "-t", pane, "#{pane_pid}").strip()
+    source.board = Board(groups=[], ended=[
+        Ended("sid-7", "client", "orch-x", fake_claude.work, 0.0, "orchestrator", "cmd")])
+    c = await make_client(claude_cmds=lambda: {"client": fake_claude.cmd})
+    ws = await connect(c)
+    await ws.send_json({"type": "resume", "session_id": "sid-7"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "name in use"}
+    r = await c.post("/api/resume", headers=BEARER, json={"session_id": "sid-7"})
+    assert r.status == 409 and (await r.json()) == {"error": "name in use"}
+    await asyncio.sleep(0.2)
+    assert not fake_claude.ran.exists()
+    assert t.run("display", "-p", "-t", pane, "#{pane_pid}").strip() == pid
+    await ws.close()
+
+
+async def test_pending_focus_expires_after_60s(client, source, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(servermod, "_clock", lambda: now[0])
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow("%5", "orch-a")])], ended=[])
+    await asyncio.sleep(0.2)
+    assert (await client.post("/api/open", headers=BEARER, json={"session": "orch-a"})).status == 200
+    now[0] += 59
+    ws = await connect(client)
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": "%5"}
+    await ws.close()
+    await until(lambda: not client.app[CTX].clients)
+    assert (await client.post("/api/open", headers=BEARER, json={"session": "orch-a"})).status == 200
+    now[0] += 61
+    ws = await connect(client)
+    with pytest.raises(asyncio.TimeoutError):
+        await next_msg(ws, "focus", timeout=0.3)
+    await ws.close()

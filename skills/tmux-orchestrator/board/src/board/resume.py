@@ -1,14 +1,22 @@
 """Resume an ended orchestrator in tmux: in place when its session is still there, else in a new session."""
+import os
 import shlex
 import subprocess
 
 from .ended import tmux_safe_name
-from .term import tmux_env
-from .tmuxdata import pane_states
+from .tmuxdata import pane_states, tmux_env
+
+RUNNING = "already running"
+NAME_IN_USE = "name in use"
 
 
 class ResumeConflict(Exception):
-    """The root pane still runs something (Claude, most likely). Nothing was started."""
+    """Nothing was started. reason: RUNNING (the root still runs something, Claude most likely) or NAME_IN_USE
+    (a session of that name belongs to something else)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class ResumeError(Exception):
@@ -28,6 +36,16 @@ def _tmux(*args: str) -> subprocess.CompletedProcess:
 def _check(*args: str) -> None:
     if _tmux(*args).returncode != 0:
         raise ResumeError(f"tmux {args[0]} failed")
+
+
+def _tmux_dir(path: str) -> str:
+    return path.replace("#", "##")  # tmux expands formats in -c: ## is a literal #
+
+
+def _started_in(pane: str, cwd: str) -> bool:
+    r = _tmux("display", "-p", "-t", pane, "#{pane_start_path}")
+    start = r.stdout.rstrip("\n") if r.returncode == 0 else ""
+    return bool(start) and os.path.realpath(start) == os.path.realpath(cwd)
 
 
 def _pane_session(pane: str) -> str:
@@ -57,12 +75,16 @@ def root_pane_of(session: str, prefer: str | None = None) -> str | None:
 
 def _respawn(pane: str, cwd: str, command: str) -> None:
     if pane_states({pane: ""}).get(pane) not in ("dead", "shell"):  # unknown counts as running
-        raise ResumeConflict(pane)
-    _check("respawn-pane", "-k", "-t", pane, "-c", cwd, command)
+        raise ResumeConflict(RUNNING)
+    _check("respawn-pane", "-k", "-t", pane, "-c", _tmux_dir(cwd), command)
 
 
 def resume_orchestrator(session_id: str, title: str, cwd: str, claude_cmd: str, root_pane: str | None) -> str:
-    """Start `claude --resume` for an ended orchestrator; returns the tmux session it now runs in."""
+    """Start `claude --resume` for an ended orchestrator; returns the tmux session it now runs in.
+
+    root_pane comes from the board, which vouches for it. A session found only by name is the orchestrator's
+    own only if its root pane was started in the conversation's folder (tmux-claude starts it with -c).
+    """
     command = resume_command(claude_cmd, session_id, title)
     if root_pane:
         session = _pane_session(root_pane)
@@ -72,7 +94,9 @@ def resume_orchestrator(session_id: str, title: str, cwd: str, claude_cmd: str, 
     name = tmux_safe_name(title)
     root = root_pane_of(name)
     if root:
+        if not _started_in(root, cwd):
+            raise ResumeConflict(NAME_IN_USE)
         _respawn(root, cwd, command)
         return name
-    _check("new-session", "-d", "-s", name, "-c", cwd, command)
+    _check("new-session", "-d", "-s", name, "-c", _tmux_dir(cwd), command)
     return name
