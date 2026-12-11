@@ -234,6 +234,16 @@ def test_badge_counts_needs_you_and_unseen_your_turn():
     assert badge(b2, s) == 4  # same key, new since: re-armed
 
 
+def test_badge_leaves_out_idle_outside_rows():
+    """Outside rows can't be opened, so never marked seen: their your-turn would count forever."""
+    lv = [live(7, "s7", "solo", None, None, status="idle"), live(8, "s8", "busy", None, None, status="busy")]
+    b = build_board(lv, [], {}, {}, [], CMDS)
+    assert {r.state for r in b.groups[0].rows} == {State.YOUR_TURN, State.WORKING}
+    assert badge(b, Seen()) == 0
+    b.groups[0].rows[0].state = State.NEEDS_YOU  # needs-you still counts, wherever it shows
+    assert badge(b, Seen()) == 1
+
+
 def test_to_json_has_no_text_fields():
     panes, lv = _two()
     b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [ended("e", "t")], CMDS)

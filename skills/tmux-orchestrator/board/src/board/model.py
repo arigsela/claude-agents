@@ -221,10 +221,11 @@ class Seen:
 
 
 def badge(board: Board, seen: Seen) -> int:
+    """Needs-you rows, plus unseen your-turn rows the page can open (an outside row is never marked seen)."""
     n = 0
     for g in board.groups:
         for r in g.rows:
-            if r.state is State.NEEDS_YOU or (r.state is State.YOUR_TURN and seen.unseen(r)):
+            if r.state is State.NEEDS_YOU or (r.state is State.YOUR_TURN and r.role != "outside" and seen.unseen(r)):
                 n += 1
     return n
 
