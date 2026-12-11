@@ -1,4 +1,4 @@
-"""Local aiohttp server: token login, board snapshot, WebSocket push and the poll loop."""
+"""Local aiohttp server: token login, board snapshot, WebSocket push, the poll loop, terminals, open and resume."""
 import argparse
 import asyncio
 import json
@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
@@ -16,8 +17,11 @@ from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_ok, load_or_c
                    origin_ok, token_matches)
 from .checkpoint import WordCache
 from .collect import collect
-from .config import DEFAULT_PORT, state_dir
-from .model import Board, Seen, to_json
+from .config import DEFAULT_PORT, profiles, state_dir
+from .ended import tmux_safe_name
+from .model import Board, Row, Seen, to_json
+from .resume import ResumeConflict, resume_orchestrator, root_pane_of
+from .term import PANE_RE, TermError, TmuxClient
 
 log = logging.getLogger("board")
 
@@ -25,6 +29,9 @@ STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 PUBLIC_PATHS = {"/healthz", "/login", "/manifest.webmanifest", "/sw.js", "/offline.html"}
 CTX = web.AppKey("ctx", SimpleNamespace)
 NO_STORE = {"Cache-Control": "no-store"}
+OUTBOX_MAX = 32        # text frames queued for one page; a page this far behind has stopped reading
+RESUME_WAIT = 5.0      # seconds a resumed root pane gets to appear in the board before focus is sent
+MAX_COLS = MAX_ROWS = 1000
 
 LOGIN_HELP = (
     "Board login failed.\n"
@@ -124,46 +131,364 @@ async def api_board(request: web.Request) -> web.Response:
                              dumps=lambda o: json.dumps(o, sort_keys=True))
 
 
-async def broadcast(app: web.Application, text: str) -> None:
-    for ws in list(app[CTX].clients):
+class Conn:
+    """One page: its WebSocket, a bounded queue of text frames, and its own tmux client (started on first open)."""
+
+    def __init__(self, ws: web.WebSocketResponse, transport: asyncio.BaseTransport | None) -> None:
+        self.ws = ws
+        self.transport = transport
+        self.outbox: asyncio.Queue[str] = asyncio.Queue(OUTBOX_MAX)
+        self.sender = asyncio.create_task(self._send_text())
+        self.term: TmuxClient | None = None
+        self.pump: asyncio.Task | None = None
+        self.cols, self.rows = 80, 24
+        self._closer: asyncio.Future | None = None
+
+    def post(self, text: str) -> bool:
         try:
-            await ws.send_str(text)
-        except Exception:  # noqa: BLE001 - a dead client must not stop the others
-            app[CTX].clients.discard(ws)
+            self.outbox.put_nowait(text)
+        except asyncio.QueueFull:
+            return False
+        return True
+
+    def drop(self) -> None:
+        """Cut the connection without waiting on it; the handler then cleans up."""
+        if self.transport is not None:
+            self.transport.abort()
+
+    async def _send_text(self) -> None:
+        try:
+            while True:
+                await self.ws.send_str(await self.outbox.get())
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the page is gone
+            self.drop()
+
+    async def _send_terminal(self, term: TmuxClient) -> None:
+        # A slow page only stalls this task; the client's bounded buffer then pauses reading the pty.
+        try:
+            while data := await term.read():
+                await self.ws.send_bytes(data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the page is gone
+            self.drop()
+
+    def write(self, data: bytes) -> None:
+        if self.term is not None:
+            self.term.write(data)
+
+    def resize(self, cols, rows) -> None:
+        if not (_dim(cols, MAX_COLS) and _dim(rows, MAX_ROWS)):
+            return
+        self.cols, self.rows = cols, rows
+        if self.term is not None:
+            self.term.resize(cols, rows)
+
+    async def ensure_term(self, session: str) -> TmuxClient:
+        if self.term is not None and self.term.alive:
+            return self.term
+        await self._close_term()  # it exited: reap it, then start again
+        term = TmuxClient()
+        await term.start(session, self.cols, self.rows)
+        self.term = term
+        self.pump = asyncio.create_task(self._send_terminal(term))
+        return term
+
+    async def _close_term(self) -> None:
+        pump, term = self.pump, self.term
+        self.pump = self.term = None
+        if pump is not None:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+        if term is not None:
+            await term.close()
+
+    def close(self) -> asyncio.Future:
+        """Start closing once; the future is done when the tmux client is detached. Await it shielded."""
+        if self._closer is None:
+            self._closer = asyncio.ensure_future(self._close())
+        return self._closer
+
+    async def _close(self) -> None:
+        self.sender.cancel()
+        await asyncio.gather(self.sender, return_exceptions=True)
+        await self._close_term()
+
+
+def _dim(v, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= hi
+
+
+def _error(message: str) -> str:
+    return json.dumps({"type": "error", "message": message})
+
+
+def _focus(pane: str) -> str:
+    return json.dumps({"type": "focus", "pane": pane})
+
+
+async def broadcast(app: web.Application, text: str) -> None:
+    """Queue text for every page without waiting on any; a page whose queue is full is dropped."""
+    for conn in list(app[CTX].clients):
+        if not conn.post(text):
+            log.warning("page dropped: not reading")
+            app[CTX].clients.discard(conn)
+            conn.drop()
+
+
+async def push_board(app: web.Application) -> None:
+    text = snapshot(app)
+    if text is not None and text != app[CTX].last_json:
+        app[CTX].last_json = text
+        await broadcast(app, text)
+
+
+async def refresh(app: web.Application) -> Board:
+    board = await asyncio.to_thread(app[CTX].collect_fn)
+    app[CTX].board = board
+    await push_board(app)
+    return board
+
+
+async def ensure_board(app: web.Application) -> Board | None:
+    if app[CTX].board is None:
+        try:
+            app[CTX].board = await asyncio.to_thread(app[CTX].collect_fn)
+        except Exception as e:  # noqa: BLE001
+            log.warning("collect failed: %s", type(e).__name__)
+    return app[CTX].board
+
+
+async def focus_pages(app: web.Application, pane: str) -> None:
+    """Focus the pane on every page, or on the next page to connect when none is open."""
+    if app[CTX].clients:
+        await broadcast(app, _focus(pane))
+    else:
+        app[CTX].pending_focus = _focus(pane)
+
+
+def openable_row(board: Board | None, pane) -> Row | None:
+    if board is None or not isinstance(pane, str) or not PANE_RE.fullmatch(pane):
+        return None
+    for g in board.groups:
+        for r in g.rows:
+            if r.pane == pane and r.openable and r.session:
+                return r
+    return None
+
+
+def root_pane(board: Board | None, session) -> str | None:
+    if board is None or not isinstance(session, str):
+        return None
+    for g in board.groups:
+        if g.kind == "tmux" and g.key == session and g.rows:
+            return g.rows[0].pane  # build_board puts the root first
+    return None
+
+
+class Target(NamedTuple):
+    title: str
+    cwd: str
+    profile: str | None
+    pane: str | None
+
+
+class UnknownSession(Exception):
+    """Not a dead-root orchestrator or an ended orchestrator in the current board."""
+
+
+def resume_target(board: Board | None, session_id) -> Target | None:
+    if board is None or not isinstance(session_id, str) or not session_id:
+        return None
+    for g in board.groups:
+        for r in g.rows:
+            if r.session_id == session_id and r.role == "orchestrator" and r.resume_button:
+                return Target(r.title, r.cwd, r.profile, r.pane)
+    for e in board.ended:
+        if e.session_id == session_id and e.role == "orchestrator":
+            return Target(e.title, e.cwd, e.profile, None)
+    return None
+
+
+async def do_resume(app: web.Application, session_id) -> str:
+    """Resume an orchestrator taken from the current board; returns its root pane once the board shows it."""
+    ctx = app[CTX]
+    target = resume_target(ctx.board, session_id)
+    claude_cmd = ctx.claude_cmds().get(target.profile) if target else None
+    if target is None or not claude_cmd:
+        raise UnknownSession()
+    label = target.pane or tmux_safe_name(target.title)
+    async with ctx.resume_lock:
+        try:
+            session = await asyncio.to_thread(resume_orchestrator, session_id, target.title, target.cwd,
+                                              claude_cmd, target.pane)
+        except ResumeConflict:
+            log.info("resume refused, already running: %s", label)
+            raise
+        pane = await asyncio.to_thread(root_pane_of, session, target.pane)
+    if pane is None:
+        raise TermError("resumed session has no pane")
+    log.info("resume session=%s pane=%s", session, pane)
+    await _wait_openable(app, pane)
+    return pane
+
+
+async def _wait_openable(app: web.Application, pane: str) -> None:
+    """The page answers focus with open, which needs the pane in the board: give a new session time to show."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + RESUME_WAIT
+    while openable_row(app[CTX].board, pane) is None and loop.time() < end:
+        try:
+            await refresh(app)
+        except Exception as e:  # noqa: BLE001
+            log.warning("collect failed: %s", type(e).__name__)
+            return
+        if openable_row(app[CTX].board, pane) is None:
+            await asyncio.sleep(0.5)
+
+
+async def page_open(app: web.Application, conn: Conn, pane) -> None:
+    row = openable_row(app[CTX].board, pane)
+    if row is None:
+        conn.post(_error("not openable"))
+        return
+    try:
+        term = await conn.ensure_term(row.session)
+        await term.show(row.pane)
+    except (TermError, OSError) as e:
+        log.warning("open failed pane=%s session=%s: %s", row.pane, row.session, type(e).__name__)
+        conn.post(_error("open failed"))
+        return
+    log.info("open pane=%s session=%s", row.pane, row.session)
+    app[CTX].seen.mark(row)
+    await push_board(app)
+
+
+async def page_resume(app: web.Application, conn: Conn, session_id) -> None:
+    try:
+        pane = await do_resume(app, session_id)
+    except UnknownSession:
+        conn.post(_error("unknown session"))
+        return
+    except ResumeConflict:
+        conn.post(_error("already running"))
+        return
+    except Exception as e:  # noqa: BLE001
+        log.warning("resume failed: %s", type(e).__name__)
+        conn.post(_error("resume failed"))
+        return
+    conn.post(_focus(pane))
+
+
+async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
+    try:
+        msg = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(msg, dict):
+        return
+    kind = msg.get("type")
+    if kind == "open":
+        await page_open(app, conn, msg.get("pane"))
+    elif kind == "resize":
+        conn.resize(msg.get("cols"), msg.get("rows"))
+    elif kind == "resume":
+        await page_resume(app, conn, msg.get("session_id"))
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     app = request.app
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
-    app[CTX].clients.add(ws)
+    conn = Conn(ws, request.transport)
     try:
-        if app[CTX].board is None:
-            try:
-                app[CTX].board = await asyncio.to_thread(app[CTX].collect_fn)
-            except Exception as e:  # noqa: BLE001
-                log.warning("collect failed: %s", type(e).__name__)
+        await ensure_board(app)
+        # No await from here to clients.add: no board is missed, and focus follows the board it names.
         text = snapshot(app)
         if text is not None:
-            await ws.send_str(text)
+            conn.post(text)
+        if app[CTX].pending_focus is not None:
+            conn.post(app[CTX].pending_focus)
+            app[CTX].pending_focus = None
+        app[CTX].clients.add(conn)
         async for msg in ws:
-            if msg.type == WSMsgType.ERROR:
+            if msg.type == WSMsgType.BINARY:
+                conn.write(msg.data)
+            elif msg.type == WSMsgType.TEXT:
+                await on_page_message(app, conn, msg.data)
+            elif msg.type == WSMsgType.ERROR:
                 break
-            # Task 10 handles open, resize, resume and terminal bytes here.
     finally:
-        app[CTX].clients.discard(ws)
+        app[CTX].clients.discard(conn)
+        await _close_conn(app, conn)
     return ws
+
+
+async def _close_conn(app: web.Application, conn: Conn) -> None:
+    # aiohttp may cancel this handler when the page goes (handler_cancellation): the close must still finish
+    closer = conn.close()
+    app[CTX].closing.add(closer)
+    closer.add_done_callback(app[CTX].closing.discard)
+    await asyncio.shield(closer)
+
+
+async def _json_body(request: web.Request) -> dict | None:
+    try:
+        body = await request.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+async def api_open(request: web.Request) -> web.Response:
+    """board.sh open <session>: focus that session's root pane on the page(s)."""
+    app = request.app
+    if not bearer_ok(request, app[CTX].token):
+        return web.json_response({"error": "bearer only"}, status=403, headers=NO_STORE)
+    body = await _json_body(request)
+    session = body.get("session") if body else None
+    if not isinstance(session, str) or not session:
+        return web.json_response({"error": "session required"}, status=400, headers=NO_STORE)
+    pane = root_pane(app[CTX].board, session)
+    if pane is None:  # just created: the board may not have it yet
+        try:
+            await refresh(app)
+        except Exception as e:  # noqa: BLE001
+            log.warning("collect failed: %s", type(e).__name__)
+            return web.json_response({"error": "unavailable"}, status=503, headers=NO_STORE)
+        pane = root_pane(app[CTX].board, session)
+    if pane is None:
+        return web.json_response({"error": "unknown session"}, status=404, headers=NO_STORE)
+    log.info("focus session=%s pane=%s", session, pane)
+    await focus_pages(app, pane)
+    return web.json_response({"pane": pane}, headers=NO_STORE)
+
+
+async def api_resume(request: web.Request) -> web.Response:
+    """The WebSocket `resume` message over HTTP: same checks (do_resume), then focus on the page(s)."""
+    app = request.app
+    body = await _json_body(request)
+    if body is None:
+        return web.json_response({"error": "bad request"}, status=400, headers=NO_STORE)
+    try:
+        pane = await do_resume(app, body.get("session_id"))
+    except UnknownSession:
+        return web.json_response({"error": "unknown session"}, status=404, headers=NO_STORE)
+    except ResumeConflict:
+        return web.json_response({"error": "already running"}, status=409, headers=NO_STORE)
+    except Exception as e:  # noqa: BLE001
+        log.warning("resume failed: %s", type(e).__name__)
+        return web.json_response({"error": "resume failed"}, status=500, headers=NO_STORE)
+    await focus_pages(app, pane)
+    return web.json_response({"pane": pane}, headers=NO_STORE)
 
 
 async def poll_loop(app: web.Application) -> None:
     while True:
         try:
-            board = await asyncio.to_thread(app[CTX].collect_fn)
-            app[CTX].board = board
-            text = snapshot(app)
-            if text != app[CTX].last_json:
-                app[CTX].last_json = text
-                await broadcast(app, text)
+            await refresh(app)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - the loop must survive anything
@@ -175,13 +500,18 @@ async def on_startup(app: web.Application) -> None:
     app[CTX].poller = asyncio.create_task(poll_loop(app))
 
 
+async def _shut(app: web.Application, conn: Conn) -> None:
+    await conn.ws.close(code=WSCloseCode.GOING_AWAY)
+    await _close_conn(app, conn)  # detaches its tmux client
+
+
 async def _stop(app: web.Application) -> None:
     poller = app[CTX].poller
     if poller is not None:
         poller.cancel()
         await asyncio.gather(poller, return_exceptions=True)
-    for ws in list(app[CTX].clients):
-        await ws.close(code=WSCloseCode.GOING_AWAY)
+    await asyncio.gather(*(_shut(app, c) for c in list(app[CTX].clients)), return_exceptions=True)
+    await asyncio.gather(*list(app[CTX].closing), return_exceptions=True)  # pages that left just before
 
 
 async def on_shutdown(app: web.Application) -> None:
@@ -192,16 +522,25 @@ async def on_cleanup(app: web.Application) -> None:
     await _stop(app)  # backstop
 
 
-def make_app(token: str, port: int, collect_fn: Callable[[], Board],
-             poll_seconds: float = 2.0) -> web.Application:
+def _profile_cmds() -> dict[str, str]:
+    return {p.name: p.claude_cmd for p in profiles(Path.home())}
+
+
+def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_seconds: float = 2.0,
+             claude_cmds: Callable[[], dict[str, str]] = _profile_cmds) -> web.Application:
+    """claude_cmds maps profile name to its claude command; resume uses it (tests pass a fake)."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
-                               seen=Seen(), board=None, last_json=None, clients=set(), poller=None)
+                               claude_cmds=claude_cmds, seen=Seen(), board=None, last_json=None,
+                               clients=set(), closing=set(), poller=None, pending_focus=None,
+                               resume_lock=asyncio.Lock())
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/login", login)
     app.router.add_get("/", index)
     app.router.add_get("/api/board", api_board)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_post("/api/open", api_open)
+    app.router.add_post("/api/resume", api_resume)
     for name in ("manifest.webmanifest", "sw.js", "offline.html"):
         app.router.add_get("/" + name, _static_root(name))
     app.router.add_get("/static/{path:.+}", static_file)

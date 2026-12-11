@@ -1,10 +1,14 @@
 import asyncio
 import socket
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from board import server as servermod
+from board.ended import Ended
 from board.model import Board, Group, Row, State
-from board.server import make_app
+from board.server import CTX, make_app
 
 TOKEN = "test-token-abc"
 
@@ -117,7 +121,7 @@ async def test_cookie_post_needs_origin(client):
     r = await client.post("/api/open", headers=COOKIE, json={})
     assert r.status == 403
     r = await client.post("/api/open", headers=BEARER, json={})
-    assert r.status != 403 and r.status != 401  # route arrives in Task 10: 404 or 405 is fine
+    assert r.status == 400  # past the guard; the body names no session
 
 
 async def test_ws_sends_board_on_connect(client):
@@ -221,3 +225,351 @@ async def test_cookie_unsafe_methods_need_origin(client):
     # Upgrade header on any path needs Origin too
     r = await client.get("/api/board", headers={**COOKIE, "Upgrade": "websocket"})
     assert r.status == 403
+
+
+# ---- Task 10: terminal, open, resume ----------------------------------------------------------
+
+FAKE_CLAUDE = """#!/bin/sh
+printf '%s\\n' "$@" > "$(dirname "$0")/ran"
+exec sleep 30
+"""
+
+
+@pytest.fixture(autouse=True)
+def no_real_tmux_or_profiles(monkeypatch, tmp_path):
+    """Any tmux call outside isolated_tmux finds no server; profiles come from an empty state dir."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "no-tmux"))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("BOARD_STATE_DIR", str(tmp_path / "state"))
+
+
+@pytest.fixture
+def make_client(aiohttp_client, source):
+    async def make(**kw):
+        port = free_port()
+        kw.setdefault("poll_seconds", 0.05)
+        app = make_app(TOKEN, port, source, **kw)
+        c = await aiohttp_client(app, server_kwargs={"port": port})
+        c.bport = port
+        return c
+    return make
+
+
+def mkrow(pane, session, **kw) -> Row:
+    d = dict(key=pane, name=session, title=session, cwd="/x", profile="claude", role="orchestrator",
+             state=State.YOUR_TURN, since="10:00", word=None, pane=pane, session=session, openable=True,
+             resume_command=None, resume_button=False, session_id=None)
+    d.update(kw)
+    return Row(**d)
+
+
+def page_headers(c):
+    return {**COOKIE, "Origin": f"http://127.0.0.1:{c.bport}"}
+
+
+async def connect(c):
+    ws = await c.ws_connect("/ws", headers=page_headers(c))
+    first = await ws.receive_json(timeout=3)
+    assert first["type"] == "board"
+    return ws
+
+
+async def next_msg(ws, kind, timeout=3.0):
+    """Next text message of this type; skips terminal bytes and other messages."""
+    async def go():
+        while True:
+            m = await ws.receive()
+            if m.type.name == "TEXT":
+                j = m.json()
+                if j["type"] == kind:
+                    return j
+            elif m.type.name != "BINARY":
+                raise AssertionError(f"socket ended: {m.type}")
+    return await asyncio.wait_for(go(), timeout)
+
+
+async def until(pred, timeout=3.0):
+    loop = asyncio.get_running_loop()
+    end = loop.time() + timeout
+    while True:
+        value = pred()
+        if value:
+            return value
+        if loop.time() > end:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.02)
+
+
+async def terminal_bytes_with(ws, needle: bytes, timeout=3.0) -> None:
+    async def go():
+        acc = b""
+        while needle not in acc:
+            m = await ws.receive()
+            if m.type.name == "BINARY":
+                acc += m.data
+            elif m.type.name != "TEXT":
+                raise AssertionError(f"socket ended: {m.type}")
+    await asyncio.wait_for(go(), timeout)
+
+
+def tmux_clients(t) -> list[tuple[str, str]]:
+    return [tuple(line.split("\t")) for line in
+            t.run("list-clients", "-F", "#{client_tty}\t#{client_width}").splitlines()]
+
+
+@pytest.fixture
+def live(isolated_tmux, source):
+    """A private tmux session orch-a running cat, and a board whose root row is that pane."""
+    t = isolated_tmux
+    t.run("new-session", "-d", "-s", "orch-a", "-x", "100", "-y", "30", "cat")
+    pane = t.run("display", "-p", "-t", "orch-a", "#{pane_id}").strip()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow(pane, "orch-a")])], ended=[])
+    return SimpleNamespace(t=t, pane=pane)
+
+
+async def test_ws_open_rejects_unknown_pane(client, source, monkeypatch):
+    started = []
+    monkeypatch.setattr(servermod, "TmuxClient", lambda: started.append(1))
+    source.board = Board(groups=[
+        Group("orch-a", "tmux", [mkrow("%5", "orch-a"), mkrow("%7", "orch-a", openable=False)]),
+        Group("outside", "outside", [mkrow(None, None, key="pid:1", role="outside", openable=False)]),
+    ], ended=[])
+    await asyncio.sleep(0.2)
+    ws = await connect(client)
+    for pane in ("%999", "%7", None, "", "orch-a", "%5; kill-server", 5, ["%5"]):
+        await ws.send_json({"type": "open", "pane": pane})
+        assert await next_msg(ws, "error") == {"type": "error", "message": "not openable"}
+    assert started == []
+    await ws.close()
+
+
+async def test_ws_open_attaches_types_resizes_and_detaches(live, make_client):
+    c = await make_client(poll_seconds=3600)  # no poll: the board after open comes from open itself
+    ws = await connect(c)
+    await ws.send_json({"type": "resize", "cols": 110, "rows": 33})
+    await ws.send_json({"type": "open", "pane": live.pane})
+    m = await next_msg(ws, "board")
+    assert m["board"]["groups"][0]["rows"][0]["unseen"] is False  # opening marked it seen
+    assert m["board"]["badge"] == 0
+    (tty, width), = await until(lambda: tmux_clients(live.t))
+    assert width == "110"
+    await ws.send_bytes(b"typed-here\r")
+    await until(lambda: "typed-here" in live.t.run("capture-pane", "-p", "-t", live.pane))
+    await terminal_bytes_with(ws, b"typed-here")  # the screen comes back as binary frames
+    await ws.send_json({"type": "resize", "cols": 120, "rows": 40})
+    await until(lambda: tmux_clients(live.t) == [(tty, "120")])
+    for bad in ({"cols": 0, "rows": 10}, {"cols": "9", "rows": 10}, {"cols": True, "rows": 10}, {"cols": 5000}):
+        await ws.send_json({"type": "resize", **bad})
+    await asyncio.sleep(0.2)
+    assert tmux_clients(live.t) == [(tty, "120")]
+    await ws.close()
+    await until(lambda: tmux_clients(live.t) == [])
+    assert "orch-a" in live.t.run("list-sessions", "-F", "#{session_name}")
+
+
+async def test_two_pages_get_their_own_tmux_client(live, client):
+    a, b = await connect(client), await connect(client)
+    await a.send_json({"type": "open", "pane": live.pane})
+    await next_msg(a, "board")
+    await b.send_json({"type": "open", "pane": live.pane})
+    await until(lambda: len(tmux_clients(live.t)) == 2)
+    await a.close()
+    await until(lambda: len(tmux_clients(live.t)) == 1)
+    await b.send_bytes(b"still-here\r")
+    await terminal_bytes_with(b, b"still-here")
+    await b.close()
+
+
+async def test_open_restarts_exited_client(live, client):
+    ws = await connect(client)
+    await ws.send_json({"type": "open", "pane": live.pane})
+    (tty, _), = await until(lambda: tmux_clients(live.t))
+    live.t.run("detach-client", "-t", tty)
+    await until(lambda: tmux_clients(live.t) == [])
+    await ws.send_json({"type": "open", "pane": live.pane})
+    await until(lambda: len(tmux_clients(live.t)) == 1)
+    await ws.close()
+
+
+async def test_shutdown_detaches_terminal(live, client):
+    ws = await connect(client)
+    await ws.send_json({"type": "open", "pane": live.pane})
+    await until(lambda: tmux_clients(live.t))
+    await asyncio.wait_for(client.app.shutdown(), 3)
+    await until(lambda: tmux_clients(live.t) == [])
+    await ws.close()
+
+
+async def test_ws_resume_rejects_unknown_session_id(client, source, monkeypatch):
+    ran = []
+    monkeypatch.setattr(servermod, "resume_orchestrator", lambda *a: ran.append(a))
+    source.board = Board(groups=[Group("orch-a", "tmux", [
+        mkrow("%5", "orch-a", session_id="live-1"),                       # live: no resume button
+        mkrow("%6", "orch-a", role="agent", session_id="agent-1", state=State.ENDED),
+    ])], ended=[Ended("ended-agent", "claude", "orch-a-agent2", "/x", 0.0, "agent", "cmd")])
+    await asyncio.sleep(0.2)
+    ws = await connect(client)
+    for sid in ("nope", "live-1", "agent-1", "ended-agent", None, "", 7):
+        await ws.send_json({"type": "resume", "session_id": sid})
+        assert await next_msg(ws, "error") == {"type": "error", "message": "unknown session"}
+    assert ran == []
+    for sid in ("nope", "live-1", "ended-agent"):
+        r = await client.post("/api/resume", headers=BEARER, json={"session_id": sid})
+        assert r.status == 404
+    assert (await client.post("/api/resume", headers=BEARER, data=b"not json")).status == 400
+    assert ran == []
+    await ws.close()
+
+
+@pytest.fixture
+def fake_claude(isolated_tmux):
+    t = isolated_tmux
+    t.run("set", "-g", "default-shell", "/bin/sh")
+    t.run("set-environment", "-g", "SHELL", "/bin/sh")
+    t.run("set", "-g", "remain-on-exit", "on")
+    bindir = Path(t.tmpdir) / "my bin $(touch pwned)"
+    bindir.mkdir()
+    cmd = bindir / "fake claude"
+    cmd.write_text(FAKE_CLAUDE)
+    cmd.chmod(0o755)
+    work = Path(t.tmpdir) / "work"
+    work.mkdir()
+    return SimpleNamespace(t=t, cmd=str(cmd), ran=bindir / "ran", work=str(work))
+
+
+async def test_ws_resume_dead_root_in_place_then_conflict(fake_claude, make_client, source):
+    t = fake_claude.t
+    t.run("new-session", "-d", "-s", "orch-a", "-c", fake_claude.work, "true")
+    await until(lambda: t.run("display", "-p", "-t", "orch-a", "#{pane_dead}").strip() == "1")
+    pane = t.run("display", "-p", "-t", "orch-a", "#{pane_id}").strip()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow(
+        pane, "orch-a", state=State.ENDED, profile="client", cwd=fake_claude.work, session_id="sid-1",
+        resume_button=True)])], ended=[])
+    c = await make_client(claude_cmds=lambda: {"client": fake_claude.cmd})
+    ws = await connect(c)
+    await ws.send_json({"type": "resume", "session_id": "sid-1"})
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+    await until(fake_claude.ran.exists)
+    assert fake_claude.ran.read_text().splitlines() == ["--resume", "sid-1", "-n", "orch-a"]
+    await ws.send_json({"type": "resume", "session_id": "sid-1"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "already running"}
+    r = await c.post("/api/resume", headers=BEARER, json={"session_id": "sid-1"})
+    assert r.status == 409
+    await ws.close()
+
+
+async def test_api_resume_ended_orchestrator_new_session(fake_claude, make_client, source, monkeypatch):
+    monkeypatch.setattr(servermod, "RESUME_WAIT", 0.2)
+    source.board = Board(groups=[], ended=[
+        Ended("sid-9", "client", "orch-n", fake_claude.work, 0.0, "orchestrator", "cmd")])
+    c = await make_client(claude_cmds=lambda: {"client": fake_claude.cmd})
+    ws = await connect(c)
+    r = await c.post("/api/resume", headers=BEARER, json={"session_id": "sid-9"})
+    assert r.status == 200
+    pane = (await r.json())["pane"]
+    assert pane == fake_claude.t.run("display", "-p", "-t", "=orch-n:", "#{pane_id}").strip()
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+    await until(fake_claude.ran.exists)
+    assert fake_claude.ran.read_text().splitlines() == ["--resume", "sid-9", "-n", "orch-n"]
+    r = await c.post("/api/resume", headers={**COOKIE, "Origin": f"http://127.0.0.1:{c.bport}"},
+                     json={"session_id": "sid-9"})
+    assert r.status == 409
+    await ws.close()
+
+
+async def test_resume_waits_until_new_root_is_openable(fake_claude, make_client, source):
+    """The page answers focus with open, so focus goes out once the new pane is in the snapshot."""
+    t = fake_claude.t
+    source.board = Board(groups=[], ended=[
+        Ended("sid-8", "client", "orch-w", fake_claude.work, 0.0, "orchestrator", "cmd")])
+    c = await make_client(poll_seconds=3600, claude_cmds=lambda: {"client": fake_claude.cmd})
+    ws = await connect(c)
+    await ws.send_json({"type": "resume", "session_id": "sid-8"})
+    await until(fake_claude.ran.exists)
+    pane = t.run("display", "-p", "-t", "=orch-w:", "#{pane_id}").strip()
+    with pytest.raises(asyncio.TimeoutError):
+        await next_msg(ws, "focus", timeout=0.5)  # not in the board yet: an open would be refused
+    source.board = Board(groups=[Group("orch-w", "tmux", [mkrow(pane, "orch-w")])], ended=[])
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+    await ws.send_json({"type": "open", "pane": pane})
+    await until(lambda: len(tmux_clients(t)) == 1)
+    await ws.close()
+
+
+async def test_api_open_pending_focus_delivered_on_connect(client, source):
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow("%5", "orch-a"), mkrow("%6", "orch-a")])],
+                         ended=[])
+    await asyncio.sleep(0.2)
+    r = await client.post("/api/open", headers=BEARER, json={"session": "orch-a"})
+    assert r.status == 200 and (await r.json()) == {"pane": "%5"}
+    ws = await connect(client)
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": "%5"}
+    ws2 = await connect(client)  # delivered once
+    with pytest.raises(asyncio.TimeoutError):
+        await next_msg(ws2, "focus", timeout=0.3)
+    r = await client.post("/api/open", headers=BEARER, json={"session": "orch-a"})
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": "%5"}
+    assert await next_msg(ws2, "focus") == {"type": "focus", "pane": "%5"}
+    await ws.close()
+    await ws2.close()
+
+
+async def test_api_open_runs_fresh_collect_then_404(make_client, source):
+    c = await make_client(poll_seconds=3600)
+    assert (await c.get("/api/board", headers=BEARER)).status == 200
+    before = source.calls
+    r = await c.post("/api/open", headers=BEARER, json={"session": "orch-new"})
+    assert r.status == 404 and source.calls == before + 1
+    source.board = Board(groups=[Group("orch-new", "tmux", [mkrow("%8", "orch-new")])], ended=[])
+    r = await c.post("/api/open", headers=BEARER, json={"session": "orch-new"})
+    assert r.status == 200 and (await r.json()) == {"pane": "%8"}
+    source.board = Board(groups=[Group("outside", "outside", [
+        mkrow(None, None, key="pid:1", role="outside", openable=False)])], ended=[])
+    assert (await c.post("/api/open", headers=BEARER, json={"session": "outside"})).status == 404
+
+
+async def test_api_open_is_bearer_only(client):
+    r = await client.post("/api/open", headers=page_headers(client), json={"session": "orch-a"})
+    assert r.status == 403
+    for body in ({}, {"session": 5}, {"session": ""}, ["orch-a"]):
+        assert (await client.post("/api/open", headers=BEARER, json=body)).status == 400
+    assert (await client.post("/api/open", headers=BEARER, data=b"{")).status == 400
+
+
+class StalledWS:
+    async def send_str(self, text):
+        await asyncio.Event().wait()  # never returns: a page that stopped reading
+
+    async def close(self, **kw):
+        pass
+
+
+class Transport:
+    aborted = False
+
+    def abort(self):
+        self.aborted = True
+
+
+async def test_broadcast_never_waits_for_a_stalled_page(client):
+    ws = await connect(client)
+    stalled = servermod.Conn(StalledWS(), Transport())
+    client.app[CTX].clients.add(stalled)
+    for i in range(servermod.OUTBOX_MAX + 2):
+        await asyncio.wait_for(servermod.broadcast(client.app, '{"type": "ping", "n": %d}' % i), 0.5)
+        await asyncio.sleep(0)  # polls are apart in time: let the healthy page's sender run
+    assert stalled.transport.aborted and stalled not in client.app[CTX].clients
+    for i in range(servermod.OUTBOX_MAX + 2):
+        assert (await next_msg(ws, "ping"))["n"] == i  # the healthy page got every message, in order
+    await stalled.close()  # a future: awaiting it waits for the close
+    await ws.close()
+
+
+async def test_dropped_page_is_cleaned_up(client):
+    ws = await connect(client)
+    conn = await until(lambda: next(iter(client.app[CTX].clients), None))
+    conn.drop()
+    m = await asyncio.wait_for(ws.receive(), 3)
+    assert m.type.name in ("CLOSE", "CLOSING", "CLOSED", "ERROR")
+    await until(lambda: not client.app[CTX].clients)
