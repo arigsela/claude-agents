@@ -45,6 +45,8 @@ tmux-claude() {
     [ -n "$prompt" ] && cmd="$cmd $(printf '%q' "$prompt")"
     # trailing shell keeps the session alive after Claude exits
     tmux new-session -d -s "$session" -c "$dir" -n claude "$cmd; exec \${SHELL:-/bin/zsh} -l" || return
+    # marks the session as an orchestrator for the board, which still lists it after Claude exits
+    tmux set-option -t "=$session:" @tmux_claude 1 >/dev/null 2>&1
     echo "tmux-claude: started '$session' in $dir"
   fi
 

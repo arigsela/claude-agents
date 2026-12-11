@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 
-from .ended import Ended, agent_command, orchestrator_command
+from .ended import Ended, agent_command, orchestrator_command, tmux_safe_name
 from .sessions import LiveSession
 from .tmuxdata import Pane
 
@@ -106,6 +106,27 @@ def _pick_root(panes: list[Pane], live_ids: set[str]) -> Pane:
     return liveps[0] if liveps else panes[0]
 
 
+def state_requests(live: list[LiveSession], panes: list[Pane]) -> dict[str, str | None]:
+    """What pane_states needs for every row pane that can hold Claude: a live session's pane gets its status,
+    an @agent pane without one gets None (pane-state.sh then looks it up, as agents.sh does)."""
+    ids = {p.pane_id for p in panes}
+    req: dict[str, str | None] = {p.pane_id: None for p in panes if p.agent}
+    req.update({s.pane_id: s.status for s in live if s.pane_id in ids})
+    return req
+
+
+def _ended_orchestrator(sess: str, root: Pane, ended: list[Ended]) -> bool:
+    """A tmux session named after an orchestrator that ended today, sitting in its folder: that orchestrator's."""
+    return any(e.role == "orchestrator" and tmux_safe_name(e.title) == sess and e.cwd == root.path for e in ended)
+
+
+def _match_ended(unused: list[Ended], title: str, sess: str, role: str) -> Ended | None:
+    e = next((e for e in unused if e.title == title), None)
+    if e is None and role == "orchestrator":  # a title with characters tmux names can't hold
+        e = next((e for e in unused if e.role == "orchestrator" and tmux_safe_name(e.title) == sess), None)
+    return e
+
+
 def build_board(
     live: list[LiveSession],
     panes: list[Pane],
@@ -128,9 +149,12 @@ def build_board(
 
     groups = []
     for sess, sps in sessions.items():
-        if not any(p.pane_id in live_by_pane or p.agent for p in sps):
-            continue
         root = _pick_root(sps, set(live_by_pane))
+        # No Claude left: show the session as an ended orchestrator only if it is one (started by tmux-claude,
+        # or named after an orchestrator that ended today); every other tmux session stays hidden.
+        if not any(p.pane_id in live_by_pane or p.agent for p in sps) and not (
+                any(p.tmux_claude for p in sps) or _ended_orchestrator(sess, root, ended)):
+            continue
         rows = []
         for p in sps:
             s = live_by_pane.get(p.pane_id)
@@ -145,14 +169,15 @@ def build_board(
                     ps = "working" if s.status == "busy" else "idle"
             else:
                 title = sess if role == "orchestrator" else f"{sess}-{p.agent}"
-                ps = ps or "dead"
+                # an @agent pane gets the shared rule; a pane with neither Claude nor @agent has no Claude
+                ps = (ps if p.agent else None) or "dead"
             name = agent or title
             state = board_state(ps, p.from_, role)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
                       p.since, words.get(s.session_id) if s else None, p.pane_id, sess, True,
                       None, False, s.session_id if s else None)
             if not s:
-                e = next((e for e in unused if e.title == title), None)
+                e = _match_ended(unused, title, sess, role)
                 if e:
                     unused.remove(e)
                     row.session_id, row.profile, row.cwd = e.session_id, e.profile, e.cwd

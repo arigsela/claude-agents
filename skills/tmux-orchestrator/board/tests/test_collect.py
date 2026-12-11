@@ -2,12 +2,16 @@ import datetime
 import json
 import logging
 
+import time
+from pathlib import Path
+
 import pytest
 
 from board import collect as C
 from board.checkpoint import WordCache
 from board.config import Profile
 from board.ended import Ended
+from board.model import State
 from board.sessions import LiveSession
 from board.tmuxdata import Pane
 
@@ -104,6 +108,39 @@ def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
             return "DONE"
     b = C.collect(tmp_path, NOW, W())
     assert b.groups[0].rows[0].word == "DONE"
+
+
+def test_collect_asks_pane_states_for_every_row_pane(wired, monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(C, "list_panes", lambda: [_pane("%1", "orch-a", "orchestrator"), _pane("%2", "orch-a", "agent1"),
+                                                  _pane("%3", "orch-a", "agent2"), _pane("%4", "orch-a")])
+    monkeypatch.setattr(C, "pane_states", lambda req: asked.append(req) or {})
+    C.collect(tmp_path, NOW, WordCache())
+    assert asked == [{"%1": "idle", "%2": "idle", "%3": None}]
+
+
+def test_collect_agent_pane_with_trust_screen_and_no_session_file(isolated_tmux, monkeypatch, tmp_path):
+    """Real tmux (private), real pane-state.sh, no session files: the @agent pane still gets the shared rule."""
+    home = tmp_path / "home"
+    (home / ".claude" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("BOARD_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("CLAUDE_SESSION_DIRS", raising=False)
+    t = isolated_tmux
+    screen = Path(__file__).parent / "fixtures" / "screens" / "trust.txt"
+    t.run("new-session", "-d", "-s", "orch-a", "-x", "120", "-y", "40", "sleep 30")
+    t.run("set-option", "-p", "-t", "=orch-a:", "@agent", "orchestrator")
+    agent = t.run("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", "=orch-a:",
+                  f"cat {screen}; exec sleep 30").strip()
+    t.run("set-option", "-p", "-t", agent, "@agent", "agent1")
+    for _ in range(100):
+        if "trust" in t.run("capture-pane", "-p", "-t", agent):
+            break
+        time.sleep(0.05)
+    b = C.collect(home, NOW, WordCache())
+    rows = {r.name: r for g in b.groups for r in g.rows}
+    assert rows["agent1"].state is State.NEEDS_YOU
+    assert rows["orch-a"].state is State.YOUR_TURN  # sleep, no prompt on screen: idle
 
 
 def test_collect_skips_ended_when_sessions_source_fails(wired, monkeypatch, tmp_path):

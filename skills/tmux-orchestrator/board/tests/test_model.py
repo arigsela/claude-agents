@@ -2,15 +2,16 @@ import json
 from dataclasses import fields
 
 from board.ended import Ended
-from board.model import ROW_KEYS, Row, Seen, State, badge, board_state, build_board, outside_state, to_json
+from board.model import (ROW_KEYS, Row, Seen, State, badge, board_state, build_board, outside_state, state_requests,
+                         to_json)
 from board.sessions import LiveSession
 from board.tmuxdata import Pane
 
 CMDS = {"claude": "claude", "client": "/opt/client/claude"}
 
 
-def pane(pid, session, wi=0, pi=0, agent=None, from_=None, since=None, dead=False, path="/w/x"):
-    return Pane(pid, session, "@1", wi, pi, agent, None, from_, since, "", dead, "claude", path)
+def pane(pid, session, wi=0, pi=0, agent=None, from_=None, since=None, dead=False, path="/w/x", tmux_claude=False):
+    return Pane(pid, session, "@1", wi, pi, agent, None, from_, since, "", dead, "claude", path, tmux_claude)
 
 
 def live(pid, sid, name, pane_id, session, status="idle", cwd="/w/x", profile="claude", ms=0):
@@ -158,6 +159,50 @@ def test_missing_state_falls_back_to_session_status():
 def test_session_without_rows_is_not_a_group():
     b = build_board([], [pane("%1", "plain")], {}, {}, [], CMDS)
     assert b.groups == []
+
+
+def test_tmux_claude_session_without_claude_is_an_ended_orchestrator():
+    panes = [pane("%2", "orch-a", wi=1, tmux_claude=True), pane("%1", "orch-a", tmux_claude=True)]
+    e = ended("sx", "orch-a", cwd="/w/o")
+    b = build_board([], panes, {"%1": "idle", "%2": "idle"}, {}, [e], CMDS)
+    assert [g.key for g in b.groups] == ["orch-a"]
+    (r,) = b.groups[0].rows  # root only: the first pane (lowest window, then pane index)
+    assert (r.pane, r.role, r.state, r.title, r.openable) == ("%1", "orchestrator", State.ENDED, "orch-a", True)
+    assert (r.session_id, r.resume_button) == ("sx", True) and "--resume sx" in r.resume_command
+    assert b.ended == []
+
+
+def test_session_named_after_ended_orchestrator_is_an_ended_orchestrator():
+    e = ended("sb", "orch b", cwd="/w/b")  # tmux_safe_name: orch-b
+    b = build_board([], [pane("%3", "orch-b", path="/w/b")], {}, {}, [e], CMDS)
+    (r,) = b.groups[0].rows
+    assert (r.pane, r.state, r.session_id, r.resume_button) == ("%3", State.ENDED, "sb", True)
+    assert b.ended == []
+
+
+def test_unrelated_tmux_sessions_stay_hidden():
+    panes = [pane("%4", "notes", path="/w/n"), pane("%5", "orch-c", path="/elsewhere"),
+             pane("%6", "orch-a-agent1", path="/w/a")]
+    es = [ended("sc", "orch-c", cwd="/w/c"),  # same name, other folder: not that orchestrator's session
+          ended("sa", "orch-a-agent1", role="agent", cwd="/w/a")]  # agents never make a session show
+    b = build_board([], panes, {}, {}, es, CMDS)
+    assert b.groups == []
+    assert [e.session_id for e in b.ended] == ["sc", "sa"]
+
+
+def test_state_requests_cover_every_row_pane():
+    panes = [pane("%1", "orch-a", agent="orchestrator"), pane("%2", "orch-a", pi=1, agent="agent1"),
+             pane("%3", "orch-a", pi=2), pane("%4", "plain")]
+    lv = [live(1, "s1", "orch-a", "%1", "orch-a", status="busy"), live(9, "s9", "ghost", "%99", "gone")]
+    # live panes carry their session file's status; @agent panes without one let pane-state.sh look it up
+    assert state_requests(lv, panes) == {"%1": "busy", "%2": None}
+
+
+def test_agent_pane_without_session_file_uses_pane_state():
+    panes = [pane("%1", "orch-a", agent="orchestrator"), pane("%2", "orch-a", pi=1, agent="agent1")]
+    lv = [live(1, "s1", "orch-a", "%1", "orch-a")]
+    b = build_board(lv, panes, {"%1": "idle", "%2": "trust"}, {}, [], CMDS)
+    assert row_by_name(b, "agent1").state is State.NEEDS_YOU
 
 
 def test_outside_group_not_openable():

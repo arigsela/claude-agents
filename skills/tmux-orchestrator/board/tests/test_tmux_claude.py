@@ -176,3 +176,18 @@ def test_usage_names_attach(shell, env):
     r = run(shell, env, "--help")
     assert r.returncode == 0
     assert "usage: tmux-claude [--attach] <session> [repo] [prompt]" in r.stdout
+
+
+def tmux_claude_mark(env, name):
+    return subprocess.run([REAL_TMUX, "show-options", "-v", "-t", f"={name}:", "@tmux_claude"], env=env,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_new_session_is_marked_for_the_board(shell, env):
+    stub_board(env, ping_ok=False)
+    subprocess.run([REAL_TMUX, "new-session", "-d", "-s", "mine"], env=env, check=True)
+    run(shell, env, "orch-a", env["_tmp"])
+    assert tmux_claude_mark(env, "orch-a") == "1"
+    run(shell, env, "mine")  # an existing session is reattached as-is: never marked
+    assert tmux_claude_mark(env, "mine") == ""

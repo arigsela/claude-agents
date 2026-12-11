@@ -8,7 +8,7 @@ from typing import TypeVar
 from .checkpoint import WordCache, find_transcript
 from .config import profiles
 from .ended import ended_today
-from .model import Board, build_board, live_title
+from .model import Board, build_board, live_title, state_requests
 from .sessions import read_live_sessions
 from .tmuxdata import list_panes, pane_states
 
@@ -31,8 +31,7 @@ def collect(home: Path, now: datetime, words: WordCache) -> Board:
     live_or_none = _safe("sessions", lambda: read_live_sessions(profs), None)
     live = live_or_none or []
     panes = _safe("panes", list_panes, [])
-    claude_status = {s.pane_id: s.status for s in live if s.pane_id}
-    states = _safe("pane_states", lambda: pane_states(claude_status), {})
+    states = _safe("pane_states", lambda: pane_states(state_requests(live, panes)), {})
 
     def read_words() -> dict[str, str]:
         out = {}

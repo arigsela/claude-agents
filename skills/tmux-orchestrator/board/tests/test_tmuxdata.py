@@ -30,6 +30,30 @@ def test_pane_states_vanished_pane(isolated_tmux):
     assert pane_states({"%999": ""}) == {"%999": "dead"}
 
 
+def test_list_panes_reads_tmux_claude_session_option(isolated_tmux):
+    t = isolated_tmux
+    t.run("new-session", "-d", "-s", "orch-a")
+    t.run("set-option", "-t", "=orch-a:", "@tmux_claude", "1")
+    by_session = {p.session: p.tmux_claude for p in list_panes()}
+    assert by_session == {"orch-a": True, "t": False}
+
+
+def test_pane_states_bare_id_looks_up_the_session_file(isolated_tmux, monkeypatch, tmp_path):
+    """None: pane-state.sh gets "%id" with no "=" and finds the status itself (a busy live file: working)."""
+    import json
+    t = isolated_tmux
+    pane = t.run("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:", "sleep 30").strip()
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    start = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True,
+                           env={**os.environ, "TZ": "UTC", "LC_ALL": "C"}).stdout.rstrip()
+    (sessions / "1.json").write_text(json.dumps(
+        {"pid": os.getpid(), "procStart": start, "tmux": f"t:@9.{pane}", "status": "busy", "updatedAt": 1}))
+    monkeypatch.setenv("CLAUDE_SESSION_DIRS", str(sessions))
+    assert pane_states({pane: None}) == {pane: "working"}
+    assert pane_states({pane: ""}) == {pane: "idle"}  # "=" given: no lookup
+
+
 def test_pane_states_empty():
     assert pane_states({}) == {}
 
