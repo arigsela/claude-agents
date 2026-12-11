@@ -1,0 +1,200 @@
+import json
+
+from board.ended import Ended
+from board.model import ROW_KEYS, Seen, State, badge, board_state, build_board, outside_state, to_json
+from board.sessions import LiveSession
+from board.tmuxdata import Pane
+
+CMDS = {"claude": "claude", "client": "/opt/client/claude"}
+
+
+def pane(pid, session, wi=0, pi=0, agent=None, from_=None, since=None, dead=False, path="/w/x"):
+    return Pane(pid, session, "@1", wi, pi, agent, None, from_, since, "", dead, "claude", path)
+
+
+def live(pid, sid, name, pane_id, session, status="idle", cwd="/w/x", profile="claude", ms=0):
+    return LiveSession(pid, sid, name, cwd, status, profile, session, pane_id, ms)
+
+
+def ended(sid, title, role="orchestrator", profile="claude", cwd="/w/old"):
+    return Ended(sid, profile, title, cwd, 1.0, role, "cmd")
+
+
+def rows(b):
+    return {r.key: r for g in b.groups for r in g.rows}
+
+
+def row_by_name(b, name):
+    return next(r for g in b.groups for r in g.rows if r.name == name)
+
+
+def test_board_state_table():
+    for s in ("trust", "permission", "question"):
+        assert board_state(s, None, "agent") is State.NEEDS_YOU
+    assert board_state("working", None, "agent") is State.WORKING
+    assert board_state("dead", None, "agent") is State.ENDED
+    assert board_state("shell", None, "orchestrator") is State.ENDED
+    assert board_state("idle", None, "orchestrator") is State.YOUR_TURN
+    assert board_state("idle", "orchestrator", "orchestrator") is State.YOUR_TURN
+    assert board_state("idle", None, "outside") is State.YOUR_TURN
+    assert board_state("idle", "user", "agent") is State.YOUR_TURN
+    assert board_state("idle", None, "agent") is State.YOUR_TURN
+    assert board_state("idle", "orchestrator", "agent") is State.WAITING_ORCH
+    assert outside_state("busy") is State.WORKING
+    assert outside_state("idle") is State.YOUR_TURN
+    assert outside_state("") is State.YOUR_TURN
+
+
+def test_state_sort_order():
+    assert sorted(State, key=list(State).index) == [
+        State.NEEDS_YOU, State.YOUR_TURN, State.WORKING, State.WAITING_ORCH, State.ENDED]
+
+
+def _two():
+    panes = [pane("%1", "orch-a", agent="orchestrator", since="09:00"),
+             pane("%2", "orch-a", pi=1, agent="agent1", from_="orchestrator", since="09:05")]
+    lv = [live(1, "s1", "orch-a", "%1", "orch-a"), live(2, "s2", "orch-a-agent1", "%2", "orch-a")]
+    return panes, lv
+
+
+def test_root_without_agent_option():
+    panes = [pane("%9", "orch-b")]
+    lv = [live(9, "s9", "orch-b", "%9", "orch-b")]
+    b = build_board(lv, panes, {"%9": "idle"}, {}, [], CMDS)
+    assert len(b.groups) == 1 and b.groups[0].kind == "tmux"
+    r = b.groups[0].rows[0]
+    assert (r.name, r.title, r.state, r.role, r.openable) == ("orch-b", "orch-b", State.YOUR_TURN, "orchestrator", True)
+
+
+def test_tree_and_titles():
+    panes, lv = _two()
+    b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [], CMDS)
+    g = b.groups[0]
+    assert g.key == "orch-a"
+    assert [r.pane for r in g.rows] == ["%1", "%2"]
+    root, agent = g.rows
+    assert (root.name, root.title, root.word, root.session_id) == ("orch-a", "orch-a", "DONE", "s1")
+    assert (agent.name, agent.title, agent.role, agent.state) == ("agent1", "orch-a-agent1", "agent", State.WORKING)
+
+
+def test_live_empty_name_uses_cwd_basename():
+    b = build_board([live(1, "s1", "", "%1", "o", cwd="/w/proj/")], [pane("%1", "o")], {"%1": "idle"}, {}, [], CMDS)
+    assert b.groups[0].rows[0].title == "proj"
+
+
+def test_spawned_agent_idle_waits_on_orchestrator():
+    panes, lv = _two()
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {}, [], CMDS)
+    assert row_by_name(b, "agent1").state is State.WAITING_ORCH
+
+
+def test_needs_you_group_sorts_first():
+    panes = [pane("%1", "orch-a", since="08:00"), pane("%2", "orch-b", since="09:00")]
+    lv = [live(1, "s1", "orch-a", "%1", "orch-a"), live(2, "s2", "orch-b", "%2", "orch-b")]
+    b = build_board(lv, panes, {"%1": "working", "%2": "permission"}, {}, [], CMDS)
+    assert [g.key for g in b.groups] == ["orch-b", "orch-a"]
+
+
+def test_order_ties_by_since_then_key_and_agents_by_state():
+    panes = [pane("%1", "g2", since="09:00"), pane("%2", "g1", since="09:00"),
+             pane("%3", "g3", since="08:00"),
+             pane("%4", "g2", pi=1, agent="b", from_="user", since="09:10"),
+             pane("%5", "g2", pi=2, agent="a", from_="user", since="09:20"),
+             pane("%6", "g2", pi=3, agent="c", from_="user", since="09:01")]
+    lv = [live(i, f"s{i}", f"n{i}", f"%{i}", p.session) for i, p in enumerate(panes, 1)]
+    st = {"%1": "idle", "%2": "idle", "%3": "idle", "%4": "working", "%5": "idle", "%6": "working"}
+    b = build_board(lv, panes, st, {}, [], CMDS)
+    assert [g.key for g in b.groups] == ["g3", "g1", "g2"]
+    g2 = next(g for g in b.groups if g.key == "g2")
+    # root first, then YOUR_TURN agent, then WORKING by since
+    assert [r.pane for r in g2.rows] == ["%1", "%5", "%6", "%4"]
+
+
+def test_dead_root_gets_resume_button_and_ended_entry_removed():
+    panes = [pane("%1", "orch-a", agent="orchestrator", dead=True)]
+    e = ended("sx", "orch-a", cwd="/w/o")
+    b = build_board([], panes, {"%1": "dead"}, {}, [e], CMDS)
+    r = b.groups[0].rows[0]
+    assert (r.state, r.title, r.session_id, r.resume_button) == (State.ENDED, "orch-a", "sx", True)
+    assert "tmux-claude orch-a /w/o" in r.resume_command and "--resume sx" in r.resume_command
+    assert b.ended == []
+
+
+def test_dead_root_resume_uses_profile_command():
+    panes = [pane("%1", "orch-a", agent="orchestrator")]
+    e = ended("sx", "orch-a", profile="client")
+    b = build_board([], panes, {"%1": "dead"}, {}, [e], CMDS)
+    assert "/opt/client/claude" in b.groups[0].rows[0].resume_command
+
+
+def test_dead_agent_gets_agents_sh_restart_command():
+    panes = [pane("%1", "orch-a", agent="orchestrator"), pane("%2", "orch-a", pi=1, agent="agent1")]
+    lv = [live(1, "s1", "orch-a", "%1", "orch-a")]
+    e = ended("sa", "orch-a-agent1", role="agent")
+    b = build_board(lv, panes, {"%1": "idle", "%2": "dead"}, {}, [e, ended("other", "zzz")], CMDS)
+    ag = row_by_name(b, "agent1")
+    assert (ag.state, ag.title, ag.session_id, ag.resume_button) == (State.ENDED, "orch-a-agent1", "sa", False)
+    assert "ORCH_PANE=%1" in ag.resume_command and "restart agent1" in ag.resume_command
+    assert [x.session_id for x in b.ended] == ["other"]
+
+
+def test_dead_row_without_ended_has_no_resume():
+    b = build_board([], [pane("%1", "orch-a", agent="orchestrator")], {"%1": "dead"}, {}, [], CMDS)
+    r = b.groups[0].rows[0]
+    assert (r.state, r.resume_command, r.session_id) == (State.ENDED, None, None)
+
+
+def test_vanished_pane_with_live_session_is_ended():
+    b = build_board([live(1, "s1", "orch-a", "%1", "orch-a")], [pane("%1", "orch-a")], {"%1": "dead"}, {}, [], CMDS)
+    assert b.groups[0].rows[0].state is State.ENDED
+
+
+def test_missing_state_falls_back_to_session_status():
+    b = build_board([live(1, "s1", "orch-a", "%1", "orch-a", status="busy")], [pane("%1", "orch-a")], {}, {}, [], CMDS)
+    assert b.groups[0].rows[0].state is State.WORKING
+
+
+def test_session_without_rows_is_not_a_group():
+    b = build_board([], [pane("%1", "plain")], {}, {}, [], CMDS)
+    assert b.groups == []
+
+
+def test_outside_group_not_openable():
+    lv = [live(7, "s7", "solo", None, None, status="busy", ms=1_700_000_000_000),
+          live(8, "s8", "ghost", "%99", "gone")]  # pane not in list_panes -> outside too
+    b = build_board(lv, [], {}, {}, [], CMDS)
+    assert [g.key for g in b.groups] == ["outside"] and b.groups[0].kind == "outside"
+    rs = b.groups[0].rows
+    assert all(not r.openable and r.pane is None and r.role == "outside" for r in rs)
+    solo = next(r for r in rs if r.name == "solo")
+    assert solo.key == "pid:7" and solo.state is State.WORKING
+    assert len(solo.since) == 5 and solo.since[2] == ":"
+
+
+def _badge_board(since4="09:00"):
+    panes = [pane("%1", "g1", since="08:00"), pane("%2", "g2", since="08:01"),
+             pane("%3", "g3", since="08:02"), pane("%4", "g4", since=since4)]
+    lv = [live(i, f"s{i}", f"n{i}", f"%{i}", p.session) for i, p in enumerate(panes, 1)]
+    st = {"%1": "permission", "%2": "idle", "%3": "idle", "%4": "idle"}
+    return build_board(lv, panes, st, {}, [], CMDS)
+
+
+def test_badge_counts_needs_you_and_unseen_your_turn():
+    b = _badge_board(); s = Seen()
+    assert badge(b, s) == 4
+    s.mark(rows(b)["%4"]); assert badge(b, s) == 3
+    s.mark(rows(b)["%1"]); assert badge(b, s) == 3  # NEEDS_YOU always counts
+    b2 = _badge_board("09:10")
+    assert badge(b2, s) == 4  # same key, new since: re-armed
+
+
+def test_to_json_has_no_text_fields():
+    panes, lv = _two()
+    b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [ended("e", "t")], CMDS)
+    j = to_json(b, Seen())
+    assert set(j) == {"groups", "ended", "badge"}
+    rj = j["groups"][0]["rows"][0]
+    assert set(rj) == ROW_KEYS
+    assert rj["state"] == "your-turn" and rj["unseen"] is True
+    assert j["ended"][0]["session_id"] == "e"
+    json.dumps(j)

@@ -1,0 +1,214 @@
+"""Pure model: states, the orchestrator tree, order, badge and JSON. No I/O."""
+import os
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime
+from enum import Enum
+
+from .ended import Ended, agent_command, orchestrator_command
+from .sessions import LiveSession
+from .tmuxdata import Pane
+
+
+class State(str, Enum):
+    NEEDS_YOU = "needs-you"
+    YOUR_TURN = "your-turn"
+    WORKING = "working"
+    WAITING_ORCH = "waiting-orchestrator"
+    ENDED = "ended"
+
+
+_RANK = {s: i for i, s in enumerate(State)}
+
+
+def board_state(pane_state: str, from_: str | None, role: str) -> State:
+    if pane_state in ("trust", "permission", "question"):
+        return State.NEEDS_YOU
+    if pane_state == "working":
+        return State.WORKING
+    if pane_state == "idle":
+        if role == "agent" and from_ == "orchestrator":
+            return State.WAITING_ORCH
+        return State.YOUR_TURN
+    return State.ENDED  # dead, shell, or anything unknown
+
+
+def outside_state(status: str) -> State:
+    return State.WORKING if status == "busy" else State.YOUR_TURN
+
+
+@dataclass
+class Row:
+    key: str
+    name: str
+    title: str
+    cwd: str
+    profile: str | None
+    role: str
+    state: State
+    since: str | None
+    word: str | None
+    pane: str | None
+    session: str | None
+    openable: bool
+    resume_command: str | None
+    resume_button: bool
+    session_id: str | None
+
+
+ROW_KEYS = frozenset(f.name for f in fields(Row)) | {"unseen"}
+
+
+@dataclass
+class Group:
+    key: str
+    kind: str  # "tmux" or "outside"
+    rows: list[Row]
+
+
+@dataclass
+class Board:
+    groups: list[Group]
+    ended: list[Ended]
+
+
+def live_title(s: LiveSession) -> str:
+    return s.name or os.path.basename(s.cwd.rstrip("/"))
+
+
+def _hhmm(ms: int) -> str | None:
+    return datetime.fromtimestamp(ms / 1000).strftime("%H:%M") if ms else None
+
+
+def _since_key(since: str | None) -> tuple[bool, str]:
+    return (since is None, since or "")
+
+
+def _row_key(r: Row) -> tuple:
+    return (_RANK[r.state], *_since_key(r.since))
+
+
+def _group_key(g: Group) -> tuple:
+    top = min(_RANK[r.state] for r in g.rows)
+    sinces = [r.since for r in g.rows if _RANK[r.state] == top]
+    oldest = min(sinces, key=_since_key)
+    return (top, *_since_key(oldest), g.key)
+
+
+def _pick_root(panes: list[Pane], live_ids: set[str]) -> Pane:
+    for p in panes:
+        if p.agent == "orchestrator":
+            return p
+    liveps = [p for p in panes if p.pane_id in live_ids]
+    return liveps[0] if liveps else panes[0]
+
+
+def build_board(
+    live: list[LiveSession],
+    panes: list[Pane],
+    states: dict[str, str],
+    words: dict[str, str],
+    ended: list[Ended],
+    claude_cmds: dict[str, str],
+) -> Board:
+    by_id = {p.pane_id: p for p in panes}
+    live_by_pane = {s.pane_id: s for s in live if s.pane_id in by_id}
+    outside_live = [s for s in live if s.pane_id not in by_id]
+    unused = list(ended)
+
+    def cmd(profile: str) -> str:
+        return claude_cmds.get(profile, "claude")
+
+    sessions: dict[str, list[Pane]] = {}
+    for p in sorted(panes, key=lambda p: (p.window_index, p.pane_index)):
+        sessions.setdefault(p.session, []).append(p)
+
+    groups = []
+    for sess, sps in sessions.items():
+        if not any(p.pane_id in live_by_pane or p.agent for p in sps):
+            continue
+        root = _pick_root(sps, set(live_by_pane))
+        rows = []
+        for p in sps:
+            s = live_by_pane.get(p.pane_id)
+            if p is not root and not s and not p.agent:
+                continue
+            role = "orchestrator" if p is root else "agent"
+            agent = p.agent if p.agent and p.agent != "orchestrator" else None
+            ps = states.get(p.pane_id)
+            if s:
+                title = live_title(s)
+                if ps is None:  # pane_states failed: fall back to the session file's own status
+                    ps = "working" if s.status == "busy" else "idle"
+            else:
+                title = sess if role == "orchestrator" else f"{sess}-{p.agent}"
+                ps = ps or "dead"
+            name = agent or title
+            state = board_state(ps, p.from_, role)
+            row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
+                      p.since, words.get(s.session_id) if s else None, p.pane_id, sess, True,
+                      None, False, s.session_id if s else None)
+            if not s:
+                e = next((e for e in unused if e.title == title), None)
+                if e:
+                    unused.remove(e)
+                    row.session_id, row.profile, row.cwd = e.session_id, e.profile, e.cwd
+                    row.resume_button = role == "orchestrator"
+                    row.resume_command = (orchestrator_command(e, cmd(e.profile)) if role == "orchestrator"
+                                          else agent_command(e, cmd(e.profile), root.pane_id, name))
+            rows.append(row)
+        head = next(r for r in rows if r.pane == root.pane_id)
+        rest = sorted((r for r in rows if r is not head), key=lambda r: (*_row_key(r), r.name))
+        groups.append(Group(sess, "tmux", [head, *rest]))
+
+    if outside_live:
+        orows = []
+        for s in outside_live:
+            t = live_title(s)
+            orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", outside_state(s.status),
+                             _hhmm(s.status_updated_ms), words.get(s.session_id), None, None, False,
+                             None, False, s.session_id))
+        orows.sort(key=lambda r: (*_row_key(r), r.name))
+        groups.append(Group("outside", "outside", orows))
+
+    groups.sort(key=_group_key)
+    return Board(groups, unused)
+
+
+class Seen:
+    """In-memory record of the state each row had when the user last looked."""
+
+    def __init__(self) -> None:
+        self._tokens: dict[str, str] = {}
+
+    @staticmethod
+    def _token(row: Row) -> str:
+        return f"{row.state.value}:{row.since}"
+
+    def mark(self, row: Row) -> None:
+        self._tokens[row.key] = self._token(row)
+
+    def unseen(self, row: Row) -> bool:
+        return self._tokens.get(row.key) != self._token(row)
+
+
+def badge(board: Board, seen: Seen) -> int:
+    n = 0
+    for g in board.groups:
+        for r in g.rows:
+            if r.state is State.NEEDS_YOU or (r.state is State.YOUR_TURN and seen.unseen(r)):
+                n += 1
+    return n
+
+
+def to_json(board: Board, seen: Seen) -> dict:
+    def row(r: Row) -> dict:
+        d = asdict(r)
+        d["state"] = r.state.value
+        d["unseen"] = seen.unseen(r)
+        return d
+
+    return {
+        "groups": [{"key": g.key, "kind": g.kind, "rows": [row(r) for r in g.rows]} for g in board.groups],
+        "ended": [asdict(e) for e in board.ended],
+        "badge": badge(board, seen),
+    }
