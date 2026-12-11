@@ -144,6 +144,43 @@ def test_collect_agent_pane_with_trust_screen_and_no_session_file(isolated_tmux,
     assert rows["orch-a"].state is State.YOUR_TURN  # sleep, no prompt on screen: idle
 
 
+def _wait_for(t, pane, pred):
+    for _ in range(100):
+        if pred(t, pane):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"pane {pane} not ready")
+
+
+def test_collect_tmux_claude_root_at_trust_dialog_needs_you(isolated_tmux, monkeypatch, tmp_path):
+    """Live trial: tmux-claude in a new folder sits at the trust dialog before Claude writes a session file."""
+    home = tmp_path / "home"
+    (home / ".claude" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("BOARD_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("CLAUDE_SESSION_DIRS", raising=False)
+    t = isolated_tmux
+    screen = Path(__file__).parent / "fixtures" / "screens" / "trust.txt"
+    for name, cmd in (("orch-a", "/bin/sh"), ("orch-b", f"cat {screen}; exec sleep 30")):
+        t.run("new-session", "-d", "-s", name, "-x", "120", "-y", "40", cmd)
+        t.run("set-option", "-t", f"={name}:", "@tmux_claude", "1")
+    pane_a = t.run("display", "-p", "-t", "=orch-a:", "#{pane_id}").strip()
+    pane_b = t.run("display", "-p", "-t", "=orch-b:", "#{pane_id}").strip()
+    # /bin/sh runs bash on macOS: either name is a shell to pane-state.sh
+    at_shell = lambda t, p: t.run("display", "-p", "-t", p, "#{pane_current_command}").strip() in ("sh", "bash")
+    _wait_for(t, pane_a, at_shell)
+    _wait_for(t, pane_b, lambda t, p: "trust" in t.run("capture-pane", "-p", "-t", p))
+
+    b = C.collect(home, NOW, WordCache())
+    assert [g.key for g in b.groups] == ["orch-b", "orch-a"]  # the prompt sorts first
+    assert [(r.pane, r.state) for g in b.groups for r in g.rows] == [(pane_b, State.NEEDS_YOU), (pane_a, State.ENDED)]
+
+    t.run("respawn-pane", "-k", "-t", pane_b, "/bin/sh")  # the same session, back at a plain shell
+    _wait_for(t, pane_b, at_shell)
+    b = C.collect(home, NOW, WordCache())
+    assert [(g.key, g.rows[0].state) for g in b.groups] == [("orch-a", State.ENDED), ("orch-b", State.ENDED)]
+
+
 def test_collect_skips_ended_when_sessions_source_fails(wired, monkeypatch, tmp_path):
     calls = []
 

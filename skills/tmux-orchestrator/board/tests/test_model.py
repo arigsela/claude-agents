@@ -195,7 +195,30 @@ def test_state_requests_cover_every_row_pane():
              pane("%3", "orch-a", pi=2), pane("%4", "plain")]
     lv = [live(1, "s1", "orch-a", "%1", "orch-a", status="busy"), live(9, "s9", "ghost", "%99", "gone")]
     # live panes carry their session file's status; @agent panes without one let pane-state.sh look it up
-    assert state_requests(lv, panes) == {"%1": "busy", "%2": None}
+    assert state_requests(lv, panes, []) == {"%1": "busy", "%2": None}
+
+
+def test_state_requests_include_kept_roots_without_claude():
+    """A kept root may sit at a prompt before Claude writes its session file (the folder trust dialog)."""
+    panes = [pane("%2", "orch-a", wi=1, tmux_claude=True), pane("%1", "orch-a", tmux_claude=True),
+             pane("%3", "orch-b", path="/w/b"), pane("%4", "notes")]
+    assert state_requests([], panes, [ended("sb", "orch-b", cwd="/w/b")]) == {"%1": None, "%3": None}
+
+
+def test_kept_root_at_a_prompt_needs_you():
+    panes = [pane("%1", "orch-a", tmux_claude=True), pane("%5", "orch-z", tmux_claude=True)]
+    e = ended("sx", "orch-a")
+    b = build_board([], panes, {"%1": "trust", "%5": "shell"}, {}, [e], CMDS)
+    assert [g.key for g in b.groups] == ["orch-a", "orch-z"]  # needs-you sorts first
+    r = b.groups[0].rows[0]
+    assert (r.state, r.role, r.openable) == (State.NEEDS_YOU, "orchestrator", True)
+    assert (r.session_id, r.resume_button, r.resume_command) == (None, False, None)  # Claude runs: nothing to resume
+    assert [x.session_id for x in b.ended] == ["sx"]
+    assert badge(b, Seen()) == 1
+    for st in ("permission", "question"):
+        assert build_board([], panes, {"%1": st}, {}, [], CMDS).groups[0].rows[0].state is State.NEEDS_YOU
+    for st in ("idle", "working", "shell", "dead"):
+        assert build_board([], panes, {"%1": st}, {}, [], CMDS).groups[0].rows[0].state is State.ENDED
 
 
 def test_agent_pane_without_session_file_uses_pane_state():

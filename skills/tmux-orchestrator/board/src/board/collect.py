@@ -31,7 +31,13 @@ def collect(home: Path, now: datetime, words: WordCache) -> Board:
     live_or_none = _safe("sessions", lambda: read_live_sessions(profs), None)
     live = live_or_none or []
     panes = _safe("panes", list_panes, [])
-    states = _safe("pane_states", lambda: pane_states(state_requests(live, panes)), {})
+    # Without the live list every running conversation would look ended (and resumable twice).
+    ended = [] if live_or_none is None else _safe(
+        "ended",
+        lambda: ended_today(profs, {s.session_id for s in live}, now, live_titles=[live_title(s) for s in live]),
+        [],
+    )
+    states = _safe("pane_states", lambda: pane_states(state_requests(live, panes, ended)), {})
 
     def read_words() -> dict[str, str]:
         out = {}
@@ -43,10 +49,4 @@ def collect(home: Path, now: datetime, words: WordCache) -> Board:
         return out
 
     word_map = _safe("words", read_words, {})
-    # Without the live list every running conversation would look ended (and resumable twice).
-    ended = [] if live_or_none is None else _safe(
-        "ended",
-        lambda: ended_today(profs, {s.session_id for s in live}, now, live_titles=[live_title(s) for s in live]),
-        [],
-    )
     return build_board(live, panes, states, word_map, ended, cmds)

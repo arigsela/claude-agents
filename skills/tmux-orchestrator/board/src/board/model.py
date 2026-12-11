@@ -18,10 +18,11 @@ class State(str, Enum):
 
 
 _RANK = {s: i for i, s in enumerate(State)}
+PROMPTS = ("trust", "permission", "question")  # pane states that only Ari may answer
 
 
 def board_state(pane_state: str, from_: str | None, role: str) -> State:
-    if pane_state in ("trust", "permission", "question"):
+    if pane_state in PROMPTS:
         return State.NEEDS_YOU
     if pane_state == "working":
         return State.WORKING
@@ -106,18 +107,39 @@ def _pick_root(panes: list[Pane], live_ids: set[str]) -> Pane:
     return liveps[0] if liveps else panes[0]
 
 
-def state_requests(live: list[LiveSession], panes: list[Pane]) -> dict[str, str | None]:
-    """What pane_states needs for every row pane that can hold Claude: a live session's pane gets its status,
-    an @agent pane without one gets None (pane-state.sh then looks it up, as agents.sh does)."""
-    ids = {p.pane_id for p in panes}
-    req: dict[str, str | None] = {p.pane_id: None for p in panes if p.agent}
-    req.update({s.pane_id: s.status for s in live if s.pane_id in ids})
-    return req
+def _by_session(panes: list[Pane]) -> dict[str, list[Pane]]:
+    """Each tmux session's panes, in window and pane order."""
+    sessions: dict[str, list[Pane]] = {}
+    for p in sorted(panes, key=lambda p: (p.window_index, p.pane_index)):
+        sessions.setdefault(p.session, []).append(p)
+    return sessions
 
 
 def _ended_orchestrator(sess: str, root: Pane, ended: list[Ended]) -> bool:
     """A tmux session named after an orchestrator that ended today, sitting in its folder: that orchestrator's."""
     return any(e.role == "orchestrator" and tmux_safe_name(e.title) == sess and e.cwd == root.path for e in ended)
+
+
+def _kept_without_claude(sess: str, sps: list[Pane], live_ids: set[str], ended: list[Ended]) -> bool:
+    """No live Claude and no @agent pane, yet an orchestrator's session: started by tmux-claude, or named after an
+    orchestrator that ended today. Its root is its first pane. Every other such session stays hidden."""
+    if any(p.pane_id in live_ids or p.agent for p in sps):
+        return False
+    return any(p.tmux_claude for p in sps) or _ended_orchestrator(sess, sps[0], ended)
+
+
+def state_requests(live: list[LiveSession], panes: list[Pane], ended: list[Ended]) -> dict[str, str | None]:
+    """What pane_states needs for every row pane that can hold Claude: a live session's pane gets its status; an
+    @agent pane without one, or the root of a session kept without Claude (it may sit at the trust dialog before
+    Claude writes its session file), gets None, and pane-state.sh then looks it up, as agents.sh does."""
+    ids = {p.pane_id for p in panes}
+    live_ids = {s.pane_id for s in live if s.pane_id in ids}
+    req: dict[str, str | None] = {p.pane_id: None for p in panes if p.agent}
+    for sess, sps in _by_session(panes).items():
+        if _kept_without_claude(sess, sps, live_ids, ended):
+            req[sps[0].pane_id] = None
+    req.update({s.pane_id: s.status for s in live if s.pane_id in ids})
+    return req
 
 
 def _match_ended(unused: list[Ended], title: str, sess: str, role: str) -> Ended | None:
@@ -143,18 +165,13 @@ def build_board(
     def cmd(profile: str) -> str:
         return claude_cmds.get(profile, "claude")
 
-    sessions: dict[str, list[Pane]] = {}
-    for p in sorted(panes, key=lambda p: (p.window_index, p.pane_index)):
-        sessions.setdefault(p.session, []).append(p)
-
+    live_ids = set(live_by_pane)
     groups = []
-    for sess, sps in sessions.items():
-        root = _pick_root(sps, set(live_by_pane))
-        # No Claude left: show the session as an ended orchestrator only if it is one (started by tmux-claude,
-        # or named after an orchestrator that ended today); every other tmux session stays hidden.
-        if not any(p.pane_id in live_by_pane or p.agent for p in sps) and not (
-                any(p.tmux_claude for p in sps) or _ended_orchestrator(sess, root, ended)):
+    for sess, sps in _by_session(panes).items():
+        if not any(p.pane_id in live_ids or p.agent for p in sps) and not _kept_without_claude(
+                sess, sps, live_ids, ended):
             continue
+        root = _pick_root(sps, live_ids)
         rows = []
         for p in sps:
             s = live_by_pane.get(p.pane_id)
@@ -169,14 +186,15 @@ def build_board(
                     ps = "working" if s.status == "busy" else "idle"
             else:
                 title = sess if role == "orchestrator" else f"{sess}-{p.agent}"
-                # an @agent pane gets the shared rule; a pane with neither Claude nor @agent has no Claude
-                ps = (ps if p.agent else None) or "dead"
+                # an @agent pane gets the shared rule; a pane with neither Claude nor @agent has ended, unless it
+                # shows a prompt (Claude at the trust dialog has written no session file yet)
+                ps = (ps if p.agent or ps in PROMPTS else None) or "dead"
             name = agent or title
             state = board_state(ps, p.from_, role)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
                       p.since, words.get(s.session_id) if s else None, p.pane_id, sess, True,
                       None, False, s.session_id if s else None)
-            if not s:
+            if not s and state is State.ENDED:  # a pane at a prompt runs Claude: nothing to resume
                 e = _match_ended(unused, title, sess, role)
                 if e:
                     unused.remove(e)
