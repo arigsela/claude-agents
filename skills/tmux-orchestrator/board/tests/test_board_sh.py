@@ -1,6 +1,7 @@
 """board.sh against a real server on port 18492, an isolated tmux, a temp state dir and a temp HOME.
 launchctl and uv are fakes on PATH: nothing here touches launchd, ~/Library/LaunchAgents or the real ~/.claude."""
 import asyncio
+import http.client
 import json
 import os
 import plistlib
@@ -204,7 +205,6 @@ def test_open_installed_app_only_while_the_cookie_is_known_good(env):
     assert run(e, "open").returncode == 0
     token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
     assert opened(env) == [f"-na Google Chrome --args --app=http://127.0.0.1:{PORT}/login?t={token}"]
-    import http.client
     c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
     c.request("GET", f"/login?t={token}")  # what that window does: the server sets the cookie
     assert c.getresponse().status == 302

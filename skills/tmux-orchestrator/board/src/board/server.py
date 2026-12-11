@@ -14,7 +14,7 @@ from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_ok, load_or_create_token,
+from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, cookie_ok, host_ok, load_or_create_token,
                    origin_ok, token_matches)
 from .checkpoint import WordCache
 from .collect import collect
@@ -113,7 +113,8 @@ def _file(relative: str, headers: dict | None = None) -> web.StreamResponse:
 
 async def index(request: web.Request) -> web.StreamResponse:
     resp = _file("index.html", NO_STORE)
-    _set_cookie(request.app, resp)  # sliding: a board opened at least monthly stays logged in
+    if cookie_ok(request, request.app[CTX].token):  # a window: sliding, so a board opened monthly stays logged in
+        _set_cookie(request.app, resp)
     return resp
 
 

@@ -119,6 +119,10 @@ async def test_cookie_state_for_board_sh(client, monkeypatch):
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
     now[0] += 30 * 24 * 3600 - 3599  # under an hour left: too close to call
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
+    client.session.cookie_jar.clear()  # /login put the cookie in the client's jar
+    r = await client.get("/", headers=BEARER)  # not a browser window: no cookie handed out, nothing learnt
+    assert r.status == 200 and "Set-Cookie" not in r.headers
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
     await client.get("/", headers=COOKIE)  # the page loads: slid another 30 days
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
 
