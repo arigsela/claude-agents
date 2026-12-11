@@ -39,32 +39,8 @@ pane_of() {
   echo "$ids"
 }
 
-# One of: dead, shell, trust, permission, working, idle. Read from the bottom of the screen.
-pane_state() {
-  local id="$1" cmd screen
-  [ "$(tmux display -p -t "$id" '#{pane_dead}')" = 1 ] && { echo dead; return; }
-  cmd=$(tmux display -p -t "$id" '#{pane_current_command}')
-  case "$cmd" in
-    zsh|bash|sh|fish|-zsh|-bash|login)
-      # a shell with no child process is at its prompt; with a child it is running something
-      pgrep -P "$(tmux display -p -t "$id" '#{pane_pid}')" >/dev/null 2>&1 || { echo shell; return; } ;;
-  esac
-  # visible screen only: scrollback keeps stale spinner lines from earlier redraws
-  screen=$(tmux capture-pane -p -J -t "$id" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 || true)
-  if grep -qE "Do you trust|trust this folder|Claude Code'll be able to read" <<<"$screen"; then echo trust; return; fi
-  if grep -qE 'Do you want to (proceed|make this edit|create|allow|run)|Esc to cancel|Enter to confirm' <<<"$screen"; then echo permission; return; fi
-  # state recorded by agent-state-hook.sh, when the agent's Claude Code has the hooks loaded
-  case "$(tmux show -pv -t "$id" @state 2>/dev/null || true)" in
-    needs-you) echo permission; return ;;
-    done) echo idle; return ;;
-    working)
-      # an interrupt (Esc) fires no Stop hook, so trust the screen over a stale "working"
-      grep -qE 'Interrupted · What should Claude do' <<<"$screen" && { echo idle; return; }
-      echo working; return ;;
-  esac
-  if grep -qE '…[^)]*\([^)]*([0-9]+s|tokens)|esc to interrupt' <<<"$screen"; then echo working
-  else echo idle; fi
-}
+# pane_state <pane_id>: dead, shell, trust, permission, question, working or idle. One rule, shared with the board.
+source "$(dirname "${BASH_SOURCE[0]}")/pane-state.sh"
 
 clear_hook_state() { tmux set -pu -t "$1" @state 2>/dev/null; tmux set -pu -t "$1" @from 2>/dev/null; tmux set -pu -t "$1" @since 2>/dev/null; true; }
 
@@ -209,7 +185,7 @@ cmd_send() {
   [ $# -gt 0 ] || die "usage: send <name> [--force] <message>"
   id=$(pane_of "$name"); st=$(pane_state "$id")
   case "$st" in
-    trust|permission) die "$name is at a $st prompt. That answer belongs to the user: tell them, or run 'bash agents.sh focus $name' to put their keyboard there." ;;
+    trust|permission|question) die "$name is at a $st prompt. That answer belongs to the user: tell them, or run 'bash agents.sh focus $name' to put their keyboard there." ;;
     shell|dead) die "$name is not running Claude ($st). Run: bash agents.sh restart $name" ;;
   esac
   refuse_if_input "$id" "$name" "$force"
@@ -265,7 +241,7 @@ cmd_stop() {
     st=$(pane_state "$id")
     case "$st" in
       shell|dead) echo "$name: already stopped ($st)"; continue ;;
-      trust|permission) echo "$name: skipped, waiting on a $st prompt the user must answer"; continue ;;
+      trust|permission|question) echo "$name: skipped, waiting on a $st prompt the user must answer"; continue ;;
       working) [ "$force" = "--force" ] || { echo "$name: skipped, still working (add --force to stop anyway)"; continue; } ;;
     esac
     if [ -n "$(input_text "$id")" ] && [ "$force" != "--force" ]; then
@@ -300,7 +276,7 @@ cmd_watch() {  # block until an agent needs attention; run it in the background 
       NR == FNR { p[$1] = $3; n[$1] = $2; next }
       { seen[$1] = 1
         if (!($1 in p)) print $2 ": new pane (" $3 ")"
-        else if (p[$1] != $3 && $3 ~ /^(idle|permission|trust|shell|dead)$/) print $2 ": " p[$1] " -> " $3 }
+        else if (p[$1] != $3 && $3 ~ /^(idle|permission|trust|question|shell|dead)$/) print $2 ": " p[$1] " -> " $3 }
       END { for (i in p) if (!(i in seen)) print n[i] ": pane closed" }' \
       <(printf '%s\n' "$prev") <(printf '%s\n' "$cur"))
     if [ -n "$changes" ]; then echo "$changes"; return 0; fi
@@ -326,13 +302,13 @@ bash agents.sh <command>   (inside the orchestrator's tmux pane; from outside se
   init [orch-name]              label the orchestrator pane, record its SendMessage name, lay out panes
   spawn <name> <dir> [--tab] [--prompt TEXT]
                                 start a Claude agent as a pane (or tab); default prompt follows HANDOVER.md
-  list | status                 every agent: name, pane, window, state (working/idle/permission/trust/shell/dead)
+  list | status                 every agent: name, pane, window, state (working/idle/permission/trust/question/shell/dead)
   peek <name> [lines]           last lines of an agent's screen (default 40)
   send <name> [--force] <message>
                                 type a one-line message into an idle or working agent and submit it;
                                 refuses if the input line has text unless --force
   watch [--timeout S] [--interval S]
-                                block until an agent changes to idle/permission/trust/shell/dead (run in background)
+                                block until an agent changes to idle/permission/trust/question/shell/dead (run in background)
   focus <name>                  move the user's keyboard to that pane (for prompts only the user may answer)
   restart <name> [--fresh]      relaunch Claude in a stopped pane (claude --continue, or the launch prompt)
   stop <name>|--all [--force]   send /exit (skips agents at prompts; skips working agents without --force)

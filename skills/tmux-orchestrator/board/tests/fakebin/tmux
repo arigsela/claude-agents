@@ -1,0 +1,26 @@
+#!/bin/bash
+# Fake tmux for pane-state tests: answers from $FAKE_TMUX_DIR/<pane id>/{dead,cmd,pid,screen,state}.
+d="${FAKE_TMUX_DIR:?}"
+sub="$1"; shift
+id=""; fmt=""; opt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t) id="$2"; shift 2 ;;
+    -p|-J|-pv) shift ;;
+    *) if [ -z "$fmt" ]; then fmt="$1"; fi; shift ;;
+  esac
+done
+[ -d "$d/$id" ] || exit 1
+case "$sub" in
+  display)
+    case "$fmt" in
+      '#{pane_dead}') cat "$d/$id/dead" 2>/dev/null || echo 0 ;;
+      '#{pane_current_command}') cat "$d/$id/cmd" 2>/dev/null || echo claude ;;
+      '#{pane_pid}') cat "$d/$id/pid" 2>/dev/null || echo 1000 ;;
+      *) exit 1 ;;
+    esac ;;
+  capture-pane) cat "$d/$id/screen" 2>/dev/null || true ;;
+  show) [ -f "$d/$id/state" ] && cat "$d/$id/state" || true ;;
+  *) exit 1 ;;
+esac
+exit 0

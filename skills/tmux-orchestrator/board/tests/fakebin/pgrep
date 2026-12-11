@@ -1,0 +1,3 @@
+#!/bin/bash
+# Fake pgrep -P <pid>: succeeds only if $FAKE_TMUX_DIR/children-<pid> exists.
+[ "$1" = "-P" ] && [ -e "${FAKE_TMUX_DIR:?}/children-$2" ]
