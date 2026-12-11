@@ -283,11 +283,15 @@ Security model:
   `127.0.0.1:<port>` only the token as a `Bearer` header counts: that is how `board.sh` calls
   the server. A browser that opens `127.0.0.1:<port>` is sent to `board.localhost`, and no
   cookie is ever set for `127.0.0.1`. Any other `Host` is refused.
-- Every API call and the WebSocket need the cookie or the `Bearer` token. Only `/healthz`,
+- On `board.localhost`, every API call and the WebSocket need the cookie, and only `/healthz`,
   `/login` and the static files are open. A WebSocket, and any request that changes something,
-  must come from `http://board.localhost:<port>` (its `Origin`), and the page cannot be framed.
-  The page sends only pane ids, session names, Claude session ids and keystrokes, never a
-  command line.
+  must come from `http://board.localhost:<port>` (its `Origin`).
+- On `127.0.0.1`, a call with the `Bearer` token needs no `Origin`: `board.sh`'s `POST /api/open`
+  sends none. Without the token, `/healthz` answers, the page and the static files redirect to
+  `board.localhost`, and everything else is refused. `/login` always redirects there, so no
+  cookie is ever set for `127.0.0.1`.
+- The page cannot be framed. It sends only pane ids, session names, Claude session ids and
+  keystrokes, never a command line.
 - Why `board.localhost`: browsers do not isolate cookies by port. On `127.0.0.1`, every page
   you opened at `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) would
   receive the board's cookie, which is a shell login. On `board.localhost` only that name
