@@ -57,6 +57,7 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 | `idle` | At its prompt | `peek` it. A checkpoint block means it is waiting for you |
 | `permission` | Asking to run a tool | Tell the user which agent and what command. Never answer it |
 | `trust` | Folder trust dialog | Tell the user to pick "Yes, I trust this folder". Esc or "No, exit" closes the agent |
+| `question` | A question form (AskUserQuestion) | Tell the user; never answer it |
 | `dead` | Claude exited; pane kept | `restart` |
 | `shell` | Shell prompt, no Claude | `restart`, or ask the user |
 
@@ -136,6 +137,7 @@ Give this to the user when they ask how to drive tmux:
 - Ctrl-b then `z` zooms the current pane to full screen. Press it again to go back.
 - Ctrl-b then a number switches tab. Ctrl-b then `w` lists every tab.
 - Ctrl-b then `d` detaches. Everything keeps running. Come back with `tmux new -A -s <session>`.
+- Open the board: `bash ~/.claude/skills/tmux-orchestrator/board/board.sh open`. Every conversation, needs-you first, with a live terminal.
 - Closing the laptop lid sleeps the Mac and pauses every agent. Nothing is lost; a request that was in flight may need a nudge.
 
 ## Shutdown

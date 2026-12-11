@@ -32,6 +32,8 @@ waiting at its prompt.
 | `scripts/agents.sh` | `spawn`, `status`, `peek`, `send`, `watch`, `restart`, `stop` and the rest. Run `bash scripts/agents.sh help` |
 | `scripts/agent-state-hook.sh` | Claude Code hook that records each session's state on its tmux pane, for the borders and status bar |
 | `scripts/tmux-claude.sh` | The `tmux-claude` shell function that starts the orchestrator inside tmux |
+| `scripts/pane-state.sh` | Reads a pane's state (hook state first, screen text otherwise) for the board |
+| `board/` | The conversation board: a local web app and its `board.sh` launcher. See [The board](#the-board) |
 
 This is a plain skill folder, not a marketplace plugin. `SKILL.md`, the hooks and the shell
 function all call the scripts at the fixed path `~/.claude/skills/tmux-orchestrator/scripts/`,
@@ -228,6 +230,69 @@ borders stay grey.
 - Ctrl-b then a number switches tab. Ctrl-b then `w` lists every tab.
 - Ctrl-b then `d` detaches. Everything keeps running. Come back with `tmux-claude <session>` or
   `tmux attach -t <session>`.
+
+## The board
+
+The board is a local web app in its own Chrome app window. It lists every Claude Code
+conversation on this Mac, needs-you first, and shows the selected one in a live tmux terminal.
+It needs `uv` and Google Chrome. The hooks from setup step 5 give it exact states.
+
+First run: this starts the server if it is not running and opens the window.
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh open
+```
+
+Then choose Install from Chrome's window menu to get a Dock icon. After that, `open` opens the
+installed app. `board.sh` with no command does the same as `open`.
+
+Start it at login (a LaunchAgent that restarts the server if it stops), or remove that again:
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh install
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
+```
+
+`install` writes `~/Library/LaunchAgents/local.tmux-orchestrator.board.plist`. Without it,
+`board.sh start`, `stop` and `status` run the server in the background. The server logs to
+`~/.claude/board/board.log`. It listens on port 18490; set `BOARD_PORT` to change it.
+
+Security model:
+
+- The server listens on `127.0.0.1` only. A random token in `~/.claude/board/token` (mode 0600)
+  is exchanged once for an `HttpOnly`, `SameSite=Strict` cookie that lasts 30 days. Deleting the
+  file rotates the token.
+- Every request and WebSocket needs the cookie. The `Host` must be `127.0.0.1:<port>`, a
+  WebSocket's `Origin` must be the board's own, and the page cannot be framed. The page sends
+  only pane ids, session names and keystrokes, never a command line.
+- Residual risk: browsers do not isolate cookies by port. Every page you open at
+  `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) receives the board's
+  cookie. A server that logged it, and could also reach this Mac's loopback, would have a
+  board login, which is a shell. Do not open untrusted servers on `127.0.0.1`.
+
+Extra Claude profiles (another `CLAUDE_CONFIG_DIR`, with its own launcher command) go in
+`~/.claude/board/profiles.json`, a local file that is never committed. `claude` (`~/.claude`)
+is always there. `home` may start with `~/`; `claude_cmd` is a full path.
+
+```json
+[
+  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client" }
+]
+```
+
+A missing or invalid file leaves only `claude`, and the board logs one line.
+
+Limits:
+
+- Elicitation dialogs (question forms) show as needs-you, but you answer them in the terminal.
+- A conversation running outside tmux is listed, marked "outside tmux", and cannot be opened in
+  the app. Use its own terminal tab.
+- The window size follows the client used last. If Ghostty is attached to the same session as
+  the board, its view resizes when the board's does.
+- Selecting a pane changes that window's active pane for every client, Ghostty's included.
+
+When the board is running, `tmux-claude` opens new sessions in it and leaves its terminal alone.
+`tmux-claude --attach` keeps the old behaviour and attaches that terminal.
 
 ## Mac notes
 
