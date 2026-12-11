@@ -30,6 +30,7 @@ echo "$@" >>"$FAKE_OPEN_LOG"
 """
 FAKE_UV = """#!/bin/bash
 if [ "$1" = sync ]; then echo "$@" >>"$FAKE_UV_LOG"; exit 0; fi
+echo "$@" >>"$FAKE_UV_RUN_LOG"
 exec "$REAL_UV" "$@"
 """
 
@@ -59,6 +60,7 @@ def env(tmp_path, isolated_tmux, monkeypatch):
         "FAKE_LAUNCHCTL_LOG": str(tmp_path / "launchctl.log"),
         "FAKE_UV_LOG": str(tmp_path / "uv.log"),
         "FAKE_OPEN_LOG": str(tmp_path / "open.log"),
+        "FAKE_UV_RUN_LOG": str(tmp_path / "uv-run.log"),
         "REAL_UV": real_uv,
     }
     yield e
@@ -92,6 +94,8 @@ def test_status_and_stop_when_nothing_runs(env):
 def test_start_ping_stop(env):
     r = run(env, "start")
     assert r.returncode == 0, r.stderr
+    assert Path(env["FAKE_UV_RUN_LOG"]).read_text().splitlines() == [
+        f"run --frozen --project {BOARD_DIR} python -m board --port {PORT}"]
     p = run(env, "ping")
     assert p.returncode == 0 and p.stdout.strip() == "ok"
     s = run(env, "status")
@@ -225,8 +229,8 @@ def test_install_and_uninstall_with_fake_launchctl(env, tmp_path):
     assert d["Label"] == "local.tmux-orchestrator.board"
     uv = d["ProgramArguments"][0]
     assert uv.endswith("/uv") and uv == str(tmp_path / "fakebin" / "uv")  # command -v uv at install time
-    assert d["ProgramArguments"][1:] == ["run", "--project", str(BOARD_DIR), "python", "-m", "board",
-                                         "--port", str(PORT)]
+    assert d["ProgramArguments"][1:] == ["run", "--frozen", "--project", str(BOARD_DIR), "python", "-m", "board",
+                                         "--port", str(PORT)]  # --frozen: starting at login never re-locks
     assert d["RunAtLoad"] is True and d["KeepAlive"] is True
     assert d["WorkingDirectory"] == str(BOARD_DIR)
     parts = d["EnvironmentVariables"]["PATH"].split(":")

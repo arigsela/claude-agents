@@ -55,7 +55,8 @@ pid_alive() {
 cmd_start() {
   if ping_board >/dev/null; then return 0; fi
   mkdir -p "$STATE"
-  nohup uv run --project "$DIR" python -m board --port "$PORT" >>"$STATE/board.log" 2>&1 &
+  # --frozen: use uv.lock as it is, never re-lock (no network when the board starts)
+  nohup uv run --frozen --project "$DIR" python -m board --port "$PORT" >>"$STATE/board.log" 2>&1 &
   echo "$!" >"$STATE/board.pid"
   if ! wait_ping; then
     echo "board did not answer on $BASE within ${WAIT_SECS}s; see $STATE/board.log" >&2
@@ -165,6 +166,7 @@ write_plist() {
   <array>
     <string>$(xml_escape "$uv_bin")</string>
     <string>run</string>
+    <string>--frozen</string>
     <string>--project</string>
     <string>$(xml_escape "$DIR")</string>
     <string>python</string>
