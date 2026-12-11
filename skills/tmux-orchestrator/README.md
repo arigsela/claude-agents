@@ -32,7 +32,7 @@ waiting at its prompt.
 | `scripts/agents.sh` | `spawn`, `status`, `peek`, `send`, `watch`, `restart`, `stop` and the rest. Run `bash scripts/agents.sh help` |
 | `scripts/agent-state-hook.sh` | Claude Code hook that records each session's state on its tmux pane, for the borders and status bar |
 | `scripts/tmux-claude.sh` | The `tmux-claude` shell function that starts the orchestrator inside tmux |
-| `scripts/pane-state.sh` | Reads a pane's state (hook state first, screen text otherwise) for the board |
+| `scripts/pane-state.sh` | The one rule for a pane's state, shared by `agents.sh` and the board: dead or at a shell first, then prompts on the screen (trust, permission, question), then the hook's state and Claude's own status, then the screen's spinner |
 | `board/` | The conversation board: a local web app and its `board.sh` launcher. See [The board](#the-board) |
 
 This is a plain skill folder, not a marketplace plugin. `SKILL.md`, the hooks and the shell
