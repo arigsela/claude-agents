@@ -9,6 +9,7 @@ _FIELDS = ["#{pane_id}", "#{session_name}", "#{window_id}", "#{window_index}", "
            "#{@agent}", "#{@state}", "#{@from}", "#{@since}", "#{pane_title}", "#{pane_dead}",
            "#{pane_current_command}", "#{pane_current_path}"]
 _FMT = "\t".join(_FIELDS)
+TIMEOUT = 10  # seconds for one tmux or pane-state.sh call: a hung tmux must not stall the poll
 
 
 def tmux_env() -> dict[str, str]:
@@ -37,8 +38,8 @@ class Pane:
 def list_panes() -> list[Pane]:
     try:
         r = subprocess.run(["tmux", "list-panes", "-a", "-F", _FMT], capture_output=True, text=True,
-                           env=tmux_env())
-    except OSError:
+                           env=tmux_env(), timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
         return []
     if r.returncode != 0:
         return []
@@ -58,8 +59,8 @@ def pane_states(claude_status: dict[str, str]) -> dict[str, str]:
     args = [f"{pid}={status}" for pid, status in claude_status.items()]
     try:
         r = subprocess.run(["/bin/bash", str(SCRIPTS_DIR / "pane-state.sh"), *args], capture_output=True, text=True,
-                           env=tmux_env())
-    except OSError:
+                           env=tmux_env(), timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
         return {}
     if r.returncode != 0:
         return {}

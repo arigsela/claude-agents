@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from .config import Profile
 
 log = logging.getLogger(__name__)
+TIMEOUT = 10  # seconds for one ps call: a hung ps must not stall the poll
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,9 @@ def parse_tmux_field(value: str) -> tuple[str, str] | None:
 def proc_start_utc(pid: int) -> str | None:
     env = {**os.environ, "TZ": "UTC", "LC_ALL": "C"}
     try:
-        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=env, capture_output=True, text=True)
-    except OSError:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], env=env, capture_output=True, text=True,
+                           timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     out = r.stdout.strip() if r.returncode == 0 else ""
     return out or None

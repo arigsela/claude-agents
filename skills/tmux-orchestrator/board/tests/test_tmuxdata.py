@@ -57,3 +57,33 @@ def test_list_panes_and_states_ignore_tmux_of_another_server(isolated_tmux, else
     monkeypatch.setenv("TMUX_PANE", "%0")
     assert {p.session for p in list_panes()} == {"t"}
     assert pane_states({pane: ""}) == {pane: "idle"}  # the other server has no such pane: it would read dead
+
+
+def _slow(tmp_path, name):
+    d = tmp_path / "slow"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text("#!/bin/bash\nexec sleep 5\n")  # exec: the timeout's kill reaches the sleep
+    (d / name).chmod(0o755)
+    return d
+
+
+def test_list_panes_times_out(monkeypatch, tmp_path, isolated_tmux_empty):
+    import time
+
+    from board import tmuxdata
+    monkeypatch.setenv("PATH", f"{_slow(tmp_path, 'tmux')}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(tmuxdata, "TIMEOUT", 0.3)
+    t0 = time.monotonic()
+    assert list_panes() == []
+    assert time.monotonic() - t0 < 3
+
+
+def test_pane_states_times_out(monkeypatch, tmp_path):
+    import time
+
+    from board import tmuxdata
+    monkeypatch.setattr(tmuxdata, "SCRIPTS_DIR", _slow(tmp_path, "pane-state.sh"))
+    monkeypatch.setattr(tmuxdata, "TIMEOUT", 0.3)
+    t0 = time.monotonic()
+    assert pane_states({"%1": "idle"}) == {}
+    assert time.monotonic() - t0 < 3

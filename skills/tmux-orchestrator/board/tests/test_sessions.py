@@ -105,3 +105,24 @@ def test_proc_start_utc():
     out = proc_start_utc(os.getpid())
     assert out and out == out.strip() and "20" in out
     assert proc_start_utc(2**22 + 12345) is None
+
+
+def slow_bin(tmp_path, name):
+    """A fake binary that hangs; exec, so the timeout's kill reaches the sleeping process itself."""
+    d = tmp_path / "slowbin"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text("#!/bin/bash\nexec sleep 5\n")
+    (d / name).chmod(0o755)
+    return d
+
+
+def test_proc_start_utc_times_out(monkeypatch, tmp_path):
+    import os
+    import time
+
+    from board import sessions
+    monkeypatch.setenv("PATH", f"{slow_bin(tmp_path, 'ps')}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sessions, "TIMEOUT", 0.3)
+    t0 = time.monotonic()
+    assert proc_start_utc(os.getpid()) is None
+    assert time.monotonic() - t0 < 3
