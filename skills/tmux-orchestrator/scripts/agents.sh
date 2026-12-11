@@ -126,6 +126,8 @@ cmd_spawn() {
   [ -d "$dir" ] || die "no such directory: $dir"
   if agent_rows | awk -F'\t' -v n="$name" '$2 == n {f=1} END {exit !f}'; then die "an agent named '$name' already exists. Use restart, or pick another name."; fi
   [ -n "$prompt" ] || prompt=$(default_prompt "$(orch_name)")
+  # the state hook records @from=orchestrator only when a prompt starts with this prefix
+  case "$prompt" in "Orchestrator: "*) ;; *) prompt="Orchestrator: $prompt" ;; esac
   if [ "$tab" = 1 ]; then
     id=$(tmux new-window -d -t "$ORCH_SESSION:" -n "$name" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt" "$name")")
     tmux set -w -t "$id" remain-on-exit on

@@ -83,6 +83,7 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
   - report to your recorded name,
   - otherwise print its checkpoint block and wait at its prompt,
   - start every checkpoint with a status word: `DONE`, `NEEDS_YES <exact command>`, `NEEDS_CONTEXT <question>` or `BLOCKED <reason>`.
+- **`spawn` starts every prompt with `Orchestrator: `** (added once, for the default and for `--prompt`), so the hook records `@from=orchestrator` and the board knows the agent waits on you.
 - **`--prompt` replaces the whole default.** Keep its SendMessage, fallback and status-word sentences in any prompt you write.
 - **Write each `HANDOVER.md` from [handover-template.md](handover-template.md).** An agent that runs a plan gets it through implement-task: the plan's header names that skill, so its stops and Submit gate load with the plan.
 - **Agents build inline by default.** The handover's `## Build` line says so, and implement-task's Build follows it. A spawned agent is already a separate session with its own context, so a subagent per task adds a cold start and a review round to every task, run one after another. Name subagents in the handover only for a reason:
