@@ -106,3 +106,30 @@ def test_sourcing_defines_function_without_output():
     assert r.returncode == 0
     assert r.stdout.strip() == "ok"
     assert r.stderr == ""
+
+
+def test_sourced_one_arg_looks_up_busy_session(fake_tmux, tmp_path, monkeypatch):
+    make_pane(fake_tmux, state="done")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (fake_tmux / "lstart-555").write_text("Fri Dec 11 13:29:47 2026\n")
+    (sessions / "555.json").write_text(json.dumps(
+        {"pid": 555, "procStart": "Fri Dec 11 13:29:47 2026", "tmux": "orch-a:@1.%1", "status": "busy"}))
+    monkeypatch.setenv("CLAUDE_SESSION_DIRS", str(sessions))
+    def call(args):
+        r = subprocess.run(["bash", "-c", f"source {SCRIPT}; pane_state {args}"], capture_output=True, text=True)
+        return r.stdout.strip()
+    assert call("%1") == "working"
+    assert call("%1 ''") == "idle"  # explicit empty status is used as given
+
+
+def test_malformed_session_file_does_not_hide_valid_one(fake_tmux, tmp_path, monkeypatch):
+    make_pane(fake_tmux, state="done")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    (sessions / "100.json").write_text('{"pid": 100, "procStart": "x", "tmux": "orch-a:@1.%2", "sta')
+    (fake_tmux / "lstart-666").write_text("Fri Dec 11 13:29:47 2026\n")
+    (sessions / "666.json").write_text(json.dumps(
+        {"pid": 666, "procStart": "Fri Dec 11 13:29:47 2026", "tmux": "orch-a:@1.%1", "status": "busy"}))
+    monkeypatch.setenv("CLAUDE_SESSION_DIRS", str(sessions))
+    assert run_pane_state("%1") == "%1\tworking"

@@ -19,24 +19,38 @@ _ps_session_dirs() {
   done
 }
 
-# Prints "<pane_id><TAB><status>" for every live session file, oldest first. One jq call covers all files.
+# Prints "<pane_id><TAB><status>" for every live session file, oldest first. One jq call covers all files;
+# if it fails (a malformed or half-written file), retry one file at a time and skip the bad ones.
 _ps_live_table() {
-  local d f files=() pid start tm status
+  local d f files=() pid start tm status out o q='select(.tmux != null and .pid != null) | [.pid, .procStart, .tmux, (.status // ""), (.updatedAt // 0)] | @tsv'
   while IFS= read -r d; do
     for f in "$d"/*.json; do [ -f "$f" ] && files+=("$f"); done
   done < <(_ps_session_dirs)
   [ "${#files[@]}" -gt 0 ] || return 0
-  jq -r 'select(.tmux != null and .pid != null) | [.pid, .procStart, .tmux, (.status // ""), (.updatedAt // 0)] | @tsv' \
-    "${files[@]}" 2>/dev/null | sort -t "$(printf '\t')" -k5,5n |
+  if ! out=$(jq -r "$q" "${files[@]}" 2>/dev/null); then
+    out=""
+    for f in "${files[@]}"; do
+      if o=$(jq -r "$q" "$f" 2>/dev/null) && [ -n "$o" ]; then out="$out$o"$'\n'; fi
+    done
+  fi
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" | grep -v '^$' | sort -t "$(printf '\t')" -k5,5n |
   while IFS="$(printf '\t')" read -r pid start tm status _; do
     [ "$(TZ=UTC LC_ALL=C ps -o lstart= -p "$pid" 2>/dev/null | sed -E 's/ +$//')" = "$start" ] || continue
     printf '%s\t%s\n' "${tm##*.}" "$status"
   done
 }
 
+# Status of the newest live session file for a pane ("" when none)
+_ps_status_of() {
+  _ps_live_table | awk -F"$(printf '\t')" -v i="$1" '$1 == i {s = $2} END {print s}'
+}
+
 # pane_state <pane_id> [claude_status]
 pane_state() {
   local id="$1" cstatus="${2:-}" cmd screen dead
+  # called with one argument: look up the pane's live session status; with two (even empty), use it as given
+  [ $# -ge 2 ] || cstatus=$(_ps_status_of "$id")
   dead=$(tmux display -p -t "$id" '#{pane_dead}' 2>/dev/null) || { echo dead; return; }
   [ "$dead" = 1 ] && { echo dead; return; }
   cmd=$(tmux display -p -t "$id" '#{pane_current_command}' 2>/dev/null)
