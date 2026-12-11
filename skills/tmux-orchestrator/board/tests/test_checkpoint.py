@@ -130,22 +130,33 @@ def test_large_file_reads_only_tail(tmp_path, monkeypatch):
         f.write(json.dumps(rec("user", "go")) + "\n")
         f.write(json.dumps(rec("assistant", "DONE")) + "\n")
     read = []
-    real = Path.open
+    real = open
 
-    def spy(self, *a, **k):
-        fh = real(self, *a, **k)
+    def spy(file, *a, **k):
+        fh = real(file, *a, **k)
         orig = fh.read
 
-        def counting(*x):
-            data = orig(*x)
-            read.append(len(data))
-            return data
+        class Wrapped:
+            def __getattr__(self, name):
+                return getattr(fh, name)
 
-        fh.read = counting
-        return fh
+            def __enter__(self):
+                fh.__enter__()
+                return self
 
-    monkeypatch.setattr(Path, "open", spy)
+            def __exit__(self, *exc):
+                return fh.__exit__(*exc)
+
+            def read(self, *x):
+                data = orig(*x)
+                read.append(len(data))
+                return data
+
+        return Wrapped()
+
+    monkeypatch.setattr("board.checkpoint.open", spy, raising=False)
     assert last_status_word(p) == "DONE"
+    assert read
     assert sum(read) <= 262144 + 4096
 
 
