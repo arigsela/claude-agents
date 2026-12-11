@@ -1,0 +1,194 @@
+#!/bin/bash
+# board.sh: start, stop, open and install the conversation board (bash 3.2).
+#   ping | start | stop | status | open [session] | install | uninstall
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+PORT=${BOARD_PORT:-18490}
+STATE=${BOARD_STATE_DIR:-$HOME/.claude/board}
+LABEL=local.tmux-orchestrator.board
+AGENTS_DIR=${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}
+PLIST="$AGENTS_DIR/$LABEL.plist"
+WAIT_SECS=${BOARD_WAIT_SECS:-10}
+BASE="http://127.0.0.1:$PORT"
+
+ping_board() {
+  local out
+  out=$(curl -fsS --max-time 1 "$BASE/healthz" 2>/dev/null) || return 1
+  [ "$out" = ok ] || return 1
+  echo ok
+}
+
+wait_ping() {
+  local i=0 max=$((WAIT_SECS * 5))
+  while [ "$i" -lt "$max" ]; do
+    ping_board >/dev/null && return 0
+    sleep 0.2
+    i=$((i + 1))
+  done
+  ping_board >/dev/null
+}
+
+launchd_loaded() {
+  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1
+}
+
+pid_alive() {
+  [ -f "$STATE/board.pid" ] || return 1
+  local pid
+  pid=$(cat "$STATE/board.pid")
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+cmd_start() {
+  if ping_board >/dev/null; then return 0; fi
+  mkdir -p "$STATE"
+  nohup uv run --project "$DIR" python -m board --port "$PORT" >>"$STATE/board.log" 2>&1 &
+  echo "$!" >"$STATE/board.pid"
+  if ! wait_ping; then
+    echo "board did not answer on $BASE within ${WAIT_SECS}s; see $STATE/board.log" >&2
+    return 1
+  fi
+}
+
+cmd_stop() {
+  if launchd_loaded; then
+    echo "managed by launchd: run board.sh uninstall" >&2
+    return 1
+  fi
+  if [ -f "$STATE/board.pid" ]; then
+    local pid i=0
+    pid=$(cat "$STATE/board.pid")
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      pkill -TERM -P "$pid" 2>/dev/null || true  # uv run may have a child
+      kill -TERM "$pid" 2>/dev/null || true
+      while [ "$i" -lt 50 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.1
+        i=$((i + 1))
+      done
+      kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$STATE/board.pid"
+  fi
+  echo stopped
+}
+
+cmd_status() {
+  if launchd_loaded; then
+    echo "running (launchd)"
+  elif pid_alive; then
+    echo "running (pid $(cat "$STATE/board.pid"))"
+  else
+    echo stopped
+  fi
+}
+
+cmd_open() {
+  local session=${1:-} token
+  cmd_start
+  token=$(cat "$STATE/token")
+  if [ -n "$session" ]; then
+    curl -fsS --max-time 10 -X POST "$BASE/api/open" \
+      -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+      --data "$(printf '{"session": "%s"}' "$(printf %s "$session" | sed 's/\\/\\\\/g; s/"/\\"/g')")" >/dev/null
+  fi
+  [ "${BOARD_NO_WINDOW:-}" = 1 ] && return 0
+  local app="$HOME/Applications/Chrome Apps.localized/Conversation board.app"
+  if [ -d "$app" ]; then
+    open "$app"
+  else
+    open -na "Google Chrome" --args --app="$BASE/login?t=$token"
+  fi
+}
+
+xml_escape() {
+  printf %s "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
+# PATH for launchd: tool folders found now, then the system ones, deduplicated.
+build_path() {
+  local out="" d c p
+  for c in claude tmux uv; do
+    p=$(command -v "$c" 2>/dev/null) || continue
+    d=$(dirname "$p")
+    case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
+  done
+  for d in /opt/homebrew/bin /usr/bin /bin /usr/sbin /sbin; do
+    case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
+  done
+  printf %s "$out"
+}
+
+write_plist() {
+  local uv_bin
+  uv_bin=$(command -v uv 2>/dev/null) || uv_bin=/opt/homebrew/bin/uv
+  mkdir -p "$AGENTS_DIR" "$STATE"
+  {
+    cat <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_escape "$uv_bin")</string>
+    <string>run</string>
+    <string>--project</string>
+    <string>$(xml_escape "$DIR")</string>
+    <string>python</string>
+    <string>-m</string>
+    <string>board</string>
+    <string>--port</string>
+    <string>$PORT</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>WorkingDirectory</key><string>$(xml_escape "$DIR")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(xml_escape "$(build_path)")</string>
+    <key>HOME</key><string>$(xml_escape "$HOME")</string>
+PL
+    if [ -n "${BOARD_STATE_DIR:-}" ]; then
+      echo "    <key>BOARD_STATE_DIR</key><string>$(xml_escape "$BOARD_STATE_DIR")</string>"
+    fi
+    cat <<PL
+  </dict>
+  <key>StandardOutPath</key><string>$(xml_escape "$STATE")/board.log</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$STATE")/board.log</string>
+</dict>
+</plist>
+PL
+  } >"$PLIST"
+}
+
+cmd_install() {
+  uv sync --project "$DIR"
+  write_plist
+  plutil -lint "$PLIST" >/dev/null
+  launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  if ! wait_ping; then
+    echo "installed, but the board did not answer on $BASE within ${WAIT_SECS}s; see $STATE/board.log" >&2
+    return 1
+  fi
+  echo installed
+}
+
+cmd_uninstall() {
+  launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+  rm -f "$PLIST"
+  echo uninstalled
+}
+
+case "${1:-}" in
+  ping) ping_board ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  status) cmd_status ;;
+  open) cmd_open "${2:-}" ;;
+  install) cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  *) echo "usage: board.sh ping|start|stop|status|open [session]|install|uninstall" >&2; exit 2 ;;
+esac
