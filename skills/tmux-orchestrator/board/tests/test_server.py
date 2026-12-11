@@ -700,3 +700,16 @@ def test_real_static_has_no_hardcoded_origin():
     for name in ("app.js", "index.html", "offline.html", "sw.js"):
         text = (REAL_STATIC / name).read_text()
         assert "127.0.0.1" not in text and "localhost" not in text and "innerHTML" not in text, name
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_page_title_has_no_zero_count():
+    import re
+    text = (REAL_STATIC / "app.js").read_text()
+    lines = [m.group(0) for m in (re.search(r"const BASE_TITLE = .*;", text), re.search(r"const pageTitle = .*;", text))
+             if m]
+    assert len(lines) == 2, "app.js defines BASE_TITLE and pageTitle on one line each"
+    js = "\n".join(lines) + "\nconsole.log(JSON.stringify([pageTitle(0), pageTitle(3)]));"
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30).stdout
+    assert out.strip() == '["Conversation board","(3) Conversation board"]'
+    assert "<title>Conversation board</title>" in (REAL_STATIC / "index.html").read_text()  # before the first board

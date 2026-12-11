@@ -1,6 +1,7 @@
 "use strict";
 (function () {
   const BASE_TITLE = "Conversation board";
+  const pageTitle = (badge) => (badge > 0 ? `(${badge}) ${BASE_TITLE}` : BASE_TITLE);
   const BACKOFF = [1, 2, 4, 8];  // seconds; then every 8
   const OUTSIDE_MSG = "Runs outside tmux: open its own terminal tab.";
 
@@ -209,7 +210,7 @@
     if (!(board.ended || []).length) ended.appendChild(el("div", "empty", "None"));
 
     const badge = board.badge || 0;
-    document.title = `(${badge}) ${BASE_TITLE}`;
+    document.title = pageTitle(badge);
     if (navigator.setAppBadge) navigator.setAppBadge(badge).catch(() => {});
   }
 
