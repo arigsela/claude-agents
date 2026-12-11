@@ -52,7 +52,8 @@ pane_state() {
   # called with one argument: look up the pane's live session status; with two (even empty), use it as given
   [ $# -ge 2 ] || cstatus=$(_ps_status_of "$id")
   dead=$(tmux display -p -t "$id" '#{pane_dead}' 2>/dev/null) || { echo dead; return; }
-  [ "$dead" = 1 ] && { echo dead; return; }
+  # tmux 3.8 prints nothing and exits 0 for a pane id that no longer exists
+  [ -z "$dead" ] || [ "$dead" = 1 ] && { echo dead; return; }
   cmd=$(tmux display -p -t "$id" '#{pane_current_command}' 2>/dev/null)
   case "$cmd" in
     zsh|bash|sh|fish|-zsh|-bash|login)

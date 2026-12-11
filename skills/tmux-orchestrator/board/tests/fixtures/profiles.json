@@ -1,0 +1,3 @@
+[
+  {"name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/bin/claude-client"}
+]
