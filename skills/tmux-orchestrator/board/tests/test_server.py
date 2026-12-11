@@ -649,3 +649,54 @@ async def test_pending_focus_expires_after_60s(client, source, monkeypatch):
     with pytest.raises(asyncio.TimeoutError):
         await next_msg(ws, "focus", timeout=0.3)
     await ws.close()
+
+
+REAL_STATIC = Path(servermod.__file__).resolve().parents[2] / "static"
+
+
+def _refs(html: str) -> list[str]:
+    import re
+    return re.findall(r'(?:src|href)="([^"]+)"', html)
+
+
+async def test_index_references_exist(client):
+    r = await client.get("/", headers=COOKIE)
+    assert r.status == 200
+    html = await r.text()
+    refs = _refs(html)
+    assert refs
+    for ref in refs:
+        assert ref.startswith("/static/") or ref == "/manifest.webmanifest", ref
+        assert (await client.get(ref)).status == 200, ref
+    assert "<style" not in html
+    import re
+    assert not re.search(r'\son[a-z]+=', html)
+    assert not re.search(r'<script(?![^>]*\ssrc=)', html)
+
+
+async def test_offline_page_assets_and_text(client):
+    r = await client.get("/offline.html")
+    assert r.status == 200
+    html = await r.text()
+    assert "The board isn't running" in html
+    assert "bash ~/.claude/skills/tmux-orchestrator/board/board.sh open" in html
+    for ref in _refs(html):
+        assert (await client.get(ref)).status == 200, ref
+    assert (await client.get("/sw.js")).status == 200
+
+
+async def test_manifest_public(client):
+    r = await client.get("/manifest.webmanifest")
+    assert r.status == 200
+    import json
+    m = json.loads(await r.text())
+    assert m["name"] == m["short_name"] == "Conversation board"
+    assert m["display"] == "standalone" and m["start_url"] == "/"
+    for icon in m["icons"]:
+        assert (await client.get(icon["src"])).status == 200
+
+
+def test_real_static_has_no_hardcoded_origin():
+    for name in ("app.js", "index.html", "offline.html", "sw.js"):
+        text = (REAL_STATIC / name).read_text()
+        assert "127.0.0.1" not in text and "localhost" not in text and "innerHTML" not in text, name
