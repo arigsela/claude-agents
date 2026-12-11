@@ -57,7 +57,10 @@ def run(shell, env, *args):
 
 def read(env, name):
     p = os.path.join(env["_tmp"], name)
-    return open(p).read() if os.path.exists(p) else ""
+    if not os.path.exists(p):
+        return ""
+    with open(p) as f:
+        return f.read()
 
 
 def has_session(env, name):
