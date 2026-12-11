@@ -34,3 +34,34 @@ def test_authed_cookie_bearer_and_empty():
     assert not authed(Req(), "tok")
     assert not authed(Req({"Authorization": "Bearer "}), "tok")
     assert not token_matches("tök", "tok")  # non-ASCII must not raise
+
+
+def test_reused_token_file_chmodded_to_0600(tmp_path):
+    d = tmp_path / "state"
+    d.mkdir()
+    (d / "token").write_text("existing-token\n")
+    (d / "token").chmod(0o644)
+    assert load_or_create_token(d) == "existing-token"
+    assert stat.S_IMODE((d / "token").stat().st_mode) == 0o600
+
+
+def test_token_created_exclusively_no_widened_window(tmp_path, monkeypatch):
+    import os
+    seen = []
+    real = os.open
+
+    def spy(path, flags, mode=0o777, **kw):
+        seen.append((str(path), flags, mode))
+        return real(path, flags, mode, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    load_or_create_token(tmp_path / "state")
+    mine = [x for x in seen if x[0].endswith("token")]
+    assert mine and mine[0][1] & os.O_EXCL and mine[0][2] == 0o600
+
+
+def test_concurrent_creators_agree(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        results = set(ex.map(lambda _: load_or_create_token(tmp_path / "s"), range(16)))
+    assert len(results) == 1

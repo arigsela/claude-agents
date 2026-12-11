@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_ok, load_or_create_token,
                    origin_ok, token_matches)
@@ -47,10 +47,26 @@ async def guard(request: web.Request, handler):
     if not authed(request, token):
         return web.Response(status=401, text="unauthorized", headers=NO_STORE)
     # Cookies ride along on cross-site requests; Bearer headers do not.
-    if (request.method == "POST" or request.path == "/ws") and not bearer_ok(request, token):
+    needs_origin = (request.method not in ("GET", "HEAD", "OPTIONS")
+                    or request.headers.get("Upgrade", "").lower() == "websocket"
+                    or request.path == "/ws")
+    if needs_origin and not bearer_ok(request, token):
         if not origin_ok(request, app[CTX].port):
             return web.Response(status=403, text="bad origin")
     return await handler(request)
+
+
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
+    for k, v in SECURITY_HEADERS.items():
+        response.headers[k] = v
 
 
 async def healthz(request: web.Request) -> web.Response:
@@ -159,11 +175,21 @@ async def on_startup(app: web.Application) -> None:
     app[CTX].poller = asyncio.create_task(poll_loop(app))
 
 
-async def on_cleanup(app: web.Application) -> None:
-    app[CTX].poller.cancel()
-    await asyncio.gather(app[CTX].poller, return_exceptions=True)
+async def _stop(app: web.Application) -> None:
+    poller = app[CTX].poller
+    if poller is not None:
+        poller.cancel()
+        await asyncio.gather(poller, return_exceptions=True)
     for ws in list(app[CTX].clients):
-        await ws.close()
+        await ws.close(code=WSCloseCode.GOING_AWAY)
+
+
+async def on_shutdown(app: web.Application) -> None:
+    await _stop(app)  # before aiohttp waits for open handlers
+
+
+async def on_cleanup(app: web.Application) -> None:
+    await _stop(app)  # backstop
 
 
 def make_app(token: str, port: int, collect_fn: Callable[[], Board],
@@ -180,6 +206,8 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board],
         app.router.add_get("/" + name, _static_root(name))
     app.router.add_get("/static/{path:.+}", static_file)
     app.on_startup.append(on_startup)
+    app.on_response_prepare.append(add_security_headers)
+    app.on_shutdown.append(on_shutdown)
     app.on_cleanup.append(on_cleanup)
     return app
 

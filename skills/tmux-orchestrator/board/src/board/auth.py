@@ -1,6 +1,9 @@
 """Token, cookie, Host and Origin checks for the local board server."""
 import hmac
+import os
 import secrets
+import stat
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -9,19 +12,32 @@ COOKIE = "board_auth"
 COOKIE_MAX_AGE = 30 * 24 * 3600
 
 
+def _read_existing(path: Path) -> str:
+    """Read a token another process may still be writing; empty after ~1 s means unusable."""
+    for _ in range(100):
+        value = path.read_text().strip()
+        if value:
+            return value
+        time.sleep(0.01)
+    return ""
+
+
 def load_or_create_token(state_dir: Path) -> str:
     path = state_dir / "token"
-    try:
-        existing = path.read_text().strip()
-        if existing:
-            return existing
-    except FileNotFoundError:
-        pass
     state_dir.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
-    path.touch(mode=0o600)
-    path.chmod(0o600)
-    path.write_text(token + "\n")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        existing = _read_existing(path)
+        if stat.S_IMODE(path.stat().st_mode) != 0o600:
+            os.chmod(path, 0o600)
+        if existing:
+            return existing
+        path.write_text(token + "\n")  # empty leftover file: fill it
+        return token
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
     return token
 
 

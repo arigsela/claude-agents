@@ -154,10 +154,70 @@ async def test_poll_loop_survives_collect_error(client, source):
     await ws.close()
 
 
-async def test_static_missing_404_and_no_traversal(client):
-    assert (await client.get("/sw.js")).status == 404
-    assert (await client.get("/static/nope.js")).status == 404
+async def test_static_serving(client, monkeypatch, tmp_path):
+    (tmp_path / "static").mkdir()
+    (tmp_path / "index.html").write_bytes(b"<html>idx</html>")
+    (tmp_path / "sw.js").write_bytes(b"// sw")
+    (tmp_path / "static" / "x.js").write_bytes(b"var x;")
+    (tmp_path.parent / "secret.txt").write_bytes(b"outside")
+    monkeypatch.setattr("board.server.STATIC_DIR", tmp_path)
+    r = await client.get("/", headers=COOKIE)
+    assert r.status == 200 and await r.read() == b"<html>idx</html>"
+    assert r.headers["Cache-Control"] == "no-store"
+    assert (await client.get("/")).status == 401
+    r = await client.get("/sw.js")
+    assert r.status == 200 and await r.read() == b"// sw"
+    r = await client.get("/static/static/x.js")
+    assert r.status == 200 and await r.read() == b"var x;"
+    assert (await client.get("/offline.html")).status == 404
+    assert (await client.get("/static/missing.js")).status == 404
     from yarl import URL
-    for raw in ("/static/..%2fsrc/board/auth.py", "/static/%2e%2e/src/board/auth.py"):
+    for raw in ("/static/..%2fsecret.txt", "/static/%2e%2e/secret.txt"):
         assert (await client.get(URL(raw, encoded=True))).status == 404
-    assert (await client.get("/", headers=COOKIE)).status == 404
+
+
+async def test_security_headers_on_every_response(client):
+    want = {
+        "X-Frame-Options": "DENY",
+        "Content-Security-Policy": "frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+    responses = [
+        await client.get("/", headers=COOKIE),
+        await client.get("/", allow_redirects=False),
+        await client.get("/api/board", headers=COOKIE),
+        await client.get("/login?t=bad"),
+        await client.get(f"/login?t={TOKEN}", allow_redirects=False),
+        await client.get("/healthz"),
+        await client.get("/healthz", headers={"Host": "evil.com"}),
+        await client.get("/static/none.js"),
+        await client.get("/nope", headers=COOKIE),
+    ]
+    assert [r.status for r in responses][5:7] == [200, 421]
+    for r in responses:
+        for k, v in want.items():
+            assert r.headers.get(k) == v, (r.status, k)
+
+
+async def test_shutdown_closes_open_ws_promptly(client):
+    h = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    ws = await client.ws_connect("/ws", headers=h)
+    await ws.receive_json()
+    await asyncio.wait_for(client.app.shutdown(), 2)
+    msg = await asyncio.wait_for(ws.receive(), 2)
+    assert msg.type.name in ("CLOSE", "CLOSING", "CLOSED")
+
+
+async def test_cookie_unsafe_methods_need_origin(client):
+    for method in ("put", "delete", "patch", "post"):
+        r = await getattr(client, method)("/api/board", headers=COOKIE)
+        assert r.status == 403, method
+    # Origin present: guard passes (route has no such method: 405, not 403)
+    ok = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    assert (await client.put("/api/board", headers=ok)).status == 405
+    assert (await client.post("/api/board", headers=ok)).status == 405
+    assert (await client.delete("/api/board", headers=BEARER)).status == 405
+    # Upgrade header on any path needs Origin too
+    r = await client.get("/api/board", headers={**COOKIE, "Upgrade": "websocket"})
+    assert r.status == 403
