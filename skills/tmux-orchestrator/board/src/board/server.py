@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
@@ -32,9 +32,11 @@ CTX = web.AppKey("ctx", SimpleNamespace)
 NO_STORE = {"Cache-Control": "no-store"}
 OUTBOX_MAX = 32        # text frames queued for one page; a page this far behind has stopped reading
 RESUME_WAIT = 5.0      # seconds a resumed root pane gets to appear in the board before focus is sent
+OPEN_WAIT = 8.0        # seconds /api/open waits for a new session to appear (board.sh's curl allows 15)
 MAX_COLS = MAX_ROWS = 1000
 PENDING_FOCUS_TTL = 60.0  # seconds a focus from /api/open waits for a page to connect
 _clock = time.monotonic
+T = TypeVar("T")
 
 LOGIN_HELP = (
     "Board login failed.\n"
@@ -338,18 +340,27 @@ async def do_resume(app: web.Application, session_id) -> str:
     return pane
 
 
+async def _refresh_until(app: web.Application, found: Callable[[Board | None], T | None], wait: float) -> T | None:
+    """Collect again, every half second, until found(board) gives a value or `wait` seconds pass.
+    Raises what collect raises."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + wait
+    while True:
+        await refresh(app)
+        value = found(app[CTX].board)
+        if value is not None or loop.time() >= end:
+            return value
+        await asyncio.sleep(0.5)
+
+
 async def _wait_openable(app: web.Application, pane: str) -> None:
     """The page answers focus with open, which needs the pane in the board: give a new session time to show."""
-    loop = asyncio.get_running_loop()
-    end = loop.time() + RESUME_WAIT
-    while openable_row(app[CTX].board, pane) is None and loop.time() < end:
-        try:
-            await refresh(app)
-        except Exception as e:  # noqa: BLE001
-            log.warning("collect failed: %s", type(e).__name__)
-            return
-        if openable_row(app[CTX].board, pane) is None:
-            await asyncio.sleep(0.5)
+    if openable_row(app[CTX].board, pane) is not None:
+        return
+    try:
+        await _refresh_until(app, lambda b: openable_row(b, pane), RESUME_WAIT)
+    except Exception as e:  # noqa: BLE001
+        log.warning("collect failed: %s", type(e).__name__)
 
 
 async def page_open(app: web.Application, conn: Conn, pane) -> None:
@@ -455,13 +466,12 @@ async def api_open(request: web.Request) -> web.Response:
     if not isinstance(session, str) or not session:
         return web.json_response({"error": "session required"}, status=400, headers=NO_STORE)
     pane = root_pane(app[CTX].board, session)
-    if pane is None:  # just created: the board may not have it yet
+    if pane is None:  # just created: Claude writes its session file up to a second or so after tmux-claude calls
         try:
-            await refresh(app)
+            pane = await _refresh_until(app, lambda b: root_pane(b, session), OPEN_WAIT)
         except Exception as e:  # noqa: BLE001
             log.warning("collect failed: %s", type(e).__name__)
             return web.json_response({"error": "unavailable"}, status=503, headers=NO_STORE)
-        pane = root_pane(app[CTX].board, session)
     if pane is None:
         return web.json_response({"error": "unknown session"}, status=404, headers=NO_STORE)
     log.info("focus session=%s pane=%s", session, pane)

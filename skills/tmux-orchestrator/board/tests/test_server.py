@@ -30,11 +30,14 @@ class Source:
         self.board = Board(groups=[], ended=[])
         self.calls = 0
         self.fail = False
+        self.next_boards = []  # each call takes the next one first, then keeps it
 
     def __call__(self):
         self.calls += 1
         if self.fail:
             raise RuntimeError("boom")
+        if self.next_boards:
+            self.board = self.next_boards.pop(0)
         return self.board
 
 
@@ -549,18 +552,31 @@ async def test_api_open_pending_focus_delivered_on_connect(client, source):
     await ws2.close()
 
 
-async def test_api_open_runs_fresh_collect_then_404(make_client, source):
+async def test_api_open_runs_fresh_collect_then_404(make_client, source, monkeypatch):
+    monkeypatch.setattr(servermod, "OPEN_WAIT", 0.3)
     c = await make_client(poll_seconds=3600)
     assert (await c.get("/api/board", headers=BEARER)).status == 200
     before = source.calls
     r = await c.post("/api/open", headers=BEARER, json={"session": "orch-new"})
-    assert r.status == 404 and source.calls == before + 1
+    assert r.status == 404 and source.calls >= before + 2  # collected again until the wait ran out
     source.board = Board(groups=[Group("orch-new", "tmux", [mkrow("%8", "orch-new")])], ended=[])
     r = await c.post("/api/open", headers=BEARER, json={"session": "orch-new"})
     assert r.status == 200 and (await r.json()) == {"pane": "%8"}
     source.board = Board(groups=[Group("outside", "outside", [
         mkrow(None, None, key="pid:1", role="outside", openable=False)])], ended=[])
     assert (await c.post("/api/open", headers=BEARER, json={"session": "outside"})).status == 404
+
+
+async def test_api_open_waits_for_a_session_claude_has_not_written_yet(make_client, source):
+    """tmux-claude opens ~0.1 s after new-session; Claude writes its session file up to a second later."""
+    c = await make_client(poll_seconds=3600)
+    assert (await c.get("/api/board", headers=BEARER)).status == 200
+    before = source.calls
+    source.next_boards = [Board(groups=[], ended=[]),
+                          Board(groups=[Group("orch-new", "tmux", [mkrow("%8", "orch-new")])], ended=[])]
+    r = await c.post("/api/open", headers=BEARER, json={"session": "orch-new"})
+    assert r.status == 200 and (await r.json()) == {"pane": "%8"}
+    assert source.calls == before + 2
 
 
 async def test_api_open_is_bearer_only(client):

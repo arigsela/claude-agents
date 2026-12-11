@@ -112,8 +112,9 @@ def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
 
 def test_collect_asks_pane_states_for_every_row_pane(wired, monkeypatch, tmp_path):
     asked = []
-    monkeypatch.setattr(C, "list_panes", lambda: [_pane("%1", "orch-a", "orchestrator"), _pane("%2", "orch-a", "agent1"),
-                                                  _pane("%3", "orch-a", "agent2"), _pane("%4", "orch-a")])
+    panes = [_pane("%1", "orch-a", "orchestrator"), _pane("%2", "orch-a", "agent1"), _pane("%3", "orch-a", "agent2"),
+             _pane("%4", "orch-a")]
+    monkeypatch.setattr(C, "list_panes", lambda: panes)
     monkeypatch.setattr(C, "pane_states", lambda req: asked.append(req) or {})
     C.collect(tmp_path, NOW, WordCache())
     assert asked == [{"%1": "idle", "%2": "idle", "%3": None}]

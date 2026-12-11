@@ -98,7 +98,8 @@ cmd_open() {
   cmd_start
   token=$(cat "$STATE/token")
   if [ -n "$session" ]; then
-    curl -fsS --max-time 10 -X POST "$BASE/api/open" \
+    # the server waits up to 8 s for a session Claude has only just started
+    curl -fsS --max-time 15 -X POST "$BASE/api/open" \
       -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       --data "$(printf '{"session": "%s"}' "$(printf %s "$session" | sed 's/\\/\\\\/g; s/"/\\"/g')")" >/dev/null
   fi
