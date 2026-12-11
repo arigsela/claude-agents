@@ -124,7 +124,7 @@ def test_attach_flag_skips_board(shell, env):
 @pytest.mark.parametrize("shell", SHELLS)
 def test_inside_tmux_switches_client_when_board_down(shell, env):
     stub_board(env, ping_ok=False)
-    env["TMUX"] = "/tmp/fake,1,0"
+    env["TMUX"] = f'{env["TMUX_TMPDIR"]}/tmux-{os.getuid()}/default,1,0'
     r = run(shell, env, "orch-a", env["_tmp"])
     assert r.returncode == 0, r.stderr
     assert read(env, "tmux.log").strip() == "switch-client -t =orch-a"
@@ -133,7 +133,7 @@ def test_inside_tmux_switches_client_when_board_down(shell, env):
 @pytest.mark.parametrize("shell", SHELLS)
 def test_inside_tmux_board_running_does_not_switch(shell, env):
     stub_board(env)
-    env["TMUX"] = "/tmp/fake,1,0"
+    env["TMUX"] = f'{env["TMUX_TMPDIR"]}/tmux-{os.getuid()}/default,1,0'
     r = run(shell, env, "orch-a", env["_tmp"])
     assert "opened 'orch-a' in the board" in r.stdout
     assert read(env, "tmux.log") == ""
@@ -144,7 +144,7 @@ def test_open_failure_falls_back_to_attach(shell, env):
     stub_board(env, open_ok=False)
     r = run(shell, env, "orch-a", env["_tmp"])
     assert r.returncode == 0, r.stderr
-    assert "in the board" not in r.stdout.replace("couldn't open", "")
+    assert "opened 'orch-a' in the board" not in r.stdout
     assert "tmux-claude: the board couldn't open 'orch-a', attaching here" in r.stdout
     assert read(env, "tmux.log").strip() == "attach -t =orch-a"
 
