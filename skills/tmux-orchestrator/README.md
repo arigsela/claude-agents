@@ -110,7 +110,9 @@ source ~/.zshrc
 tmux-claude --help
 ```
 
-Usage: `tmux-claude <session> [repo] [prompt]`. `repo` is a path, or a folder name under `~/git`.
+Usage: `tmux-claude [--attach] <session> [repo] [prompt]`. `repo` is a path, or a folder name under `~/git`.
+When the conversation board is running, the session opens there and this terminal is left alone;
+`--attach` (first argument only) attaches this terminal as before.
 If your repos live elsewhere, pass the full path. An existing session is reattached as-is. When
 Claude exits, the pane drops to a shell instead of closing the session. The function also works
 when sourced from `~/.bashrc`.
