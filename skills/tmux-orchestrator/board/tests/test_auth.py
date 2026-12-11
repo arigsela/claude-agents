@@ -1,6 +1,6 @@
 import stat
 
-from board.auth import authed, host_ok, load_or_create_token, origin_ok, token_matches
+from board.auth import authed, host_kind, load_or_create_token, origin_ok, token_matches
 
 
 class Req:
@@ -18,21 +18,33 @@ def test_token_created_0600_and_reused(tmp_path):
 
 
 def test_host_and_origin_exact():
-    assert host_ok(Req({"Host": "127.0.0.1:5"}), 5)
-    assert not host_ok(Req({"Host": "localhost:5"}), 5)
-    assert not host_ok(Req({"Host": "127.0.0.1:6"}), 5)
-    assert not host_ok(Req(), 5)
-    assert origin_ok(Req({"Origin": "http://127.0.0.1:5"}), 5)
-    assert not origin_ok(Req({"Origin": "http://127.0.0.1:5.evil.com"}), 5)
+    """board.localhost:<port> is the page, 127.0.0.1:<port> is board.sh's; nothing else."""
+    assert host_kind(Req({"Host": "board.localhost:5"}), 5) == "page"
+    assert host_kind(Req({"Host": "127.0.0.1:5"}), 5) == "api"
+    for host in ("localhost:5", "127.0.0.1:6", "board.localhost:6", "board.localhost", "evil.localhost:5",
+                 "BOARD.localhost:5", "[::1]:5", ""):
+        assert host_kind(Req({"Host": host}), 5) is None, host
+    assert host_kind(Req(), 5) is None
+    assert origin_ok(Req({"Origin": "http://board.localhost:5"}), 5)
+    for origin in ("http://127.0.0.1:5", "http://board.localhost:5.evil.com", "http://board.localhost:6",
+                   "https://board.localhost:5"):
+        assert not origin_ok(Req({"Origin": origin}), 5), origin
     assert not origin_ok(Req(), 5)
 
 
-def test_authed_cookie_bearer_and_empty():
-    assert authed(Req(cookies={"board_auth": "tok"}), "tok")
-    assert authed(Req({"Authorization": "Bearer tok"}), "tok")
-    assert not authed(Req(cookies={"board_auth": ""}), "tok")
-    assert not authed(Req(), "tok")
-    assert not authed(Req({"Authorization": "Bearer "}), "tok")
+PAGE = {"Host": "board.localhost:5"}
+API = {"Host": "127.0.0.1:5"}
+
+
+def test_authed_cookie_on_page_bearer_on_api_only():
+    assert authed(Req(PAGE, cookies={"board_auth": "tok"}), "tok", 5)
+    assert not authed(Req(API, cookies={"board_auth": "tok"}), "tok", 5)  # cookies reach every 127.0.0.1 port
+    assert authed(Req({**API, "Authorization": "Bearer tok"}), "tok", 5)
+    assert not authed(Req({**PAGE, "Authorization": "Bearer tok"}), "tok", 5)
+    assert not authed(Req({"Host": "evil:5", "Authorization": "Bearer tok"}, {"board_auth": "tok"}), "tok", 5)
+    assert not authed(Req(PAGE, cookies={"board_auth": ""}), "tok", 5)
+    assert not authed(Req(PAGE), "tok", 5)
+    assert not authed(Req({**API, "Authorization": "Bearer "}), "tok", 5)
     assert not token_matches("tök", "tok")  # non-ASCII must not raise
 
 

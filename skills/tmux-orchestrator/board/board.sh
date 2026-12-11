@@ -17,7 +17,8 @@ LABEL=local.tmux-orchestrator.board
 AGENTS_DIR=${LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}
 PLIST="$AGENTS_DIR/$LABEL.plist"
 WAIT_SECS=${BOARD_WAIT_SECS:-10}
-BASE="http://127.0.0.1:$PORT"
+BASE="http://127.0.0.1:$PORT"         # board.sh's own calls: Bearer token, no name lookup
+PAGE="http://board.localhost:$PORT"   # every window: the cookie is scoped to board.localhost
 
 ping_board() {
   local out
@@ -96,7 +97,7 @@ cmd_status() {
 
 # A Chrome app window at the login link: the server sets the cookie, which the installed app shares.
 open_login() {
-  open -na "Google Chrome" --args --app="$BASE/login?t=$1"
+  open -na "Google Chrome" --args --app="$PAGE/login?t=$1"
 }
 
 # True while the server knows the cookie it last set is good for an hour or more. It can't see the browser's

@@ -55,8 +55,16 @@ async def client(aiohttp_client, source):
     return c
 
 
-COOKIE = {"Cookie": f"board_auth={TOKEN}"}
-BEARER = {"Authorization": f"Bearer {TOKEN}"}
+BEARER = {"Authorization": f"Bearer {TOKEN}"}  # board.sh's: on 127.0.0.1, the test client's own Host
+
+
+def page(c) -> dict:
+    """The browser's Host: the page lives on board.localhost:<port>."""
+    return {"Host": f"board.localhost:{c.bport}"}
+
+
+def cookie(c) -> dict:
+    return {**page(c), "Cookie": f"board_auth={TOKEN}"}
 
 
 async def test_healthz(client):
@@ -65,19 +73,60 @@ async def test_healthz(client):
 
 
 async def test_bad_host_421(client):
-    for host in ("evil.com", f"localhost:{client.bport}", f"127.0.0.1:{client.bport + 1}"):
+    for host in ("evil.com", f"localhost:{client.bport}", f"127.0.0.1:{client.bport + 1}",
+                 f"board.localhost:{client.bport + 1}", f"evil.localhost:{client.bport}"):
         assert (await client.get("/healthz", headers={"Host": host})).status == 421
     assert (await client.get("/healthz", skip_auto_headers=["Host"], headers={"Host": ""})).status == 421
 
 
 async def test_unauthenticated_401(client):
-    assert (await client.get("/", allow_redirects=False)).status == 401
+    assert (await client.get("/", headers=page(client), allow_redirects=False)).status == 401
+    assert (await client.get("/api/board", headers=page(client))).status == 401
     assert (await client.get("/api/board")).status == 401
-    assert (await client.get("/api/board", headers={"Cookie": "board_auth="})).status == 401
+    assert (await client.get("/api/board", headers={**page(client), "Cookie": "board_auth="})).status == 401
+
+
+async def test_healthz_on_both_hosts(client):
+    for h in (page(client), {}):
+        r = await client.get("/healthz", headers=h, allow_redirects=False)
+        assert r.status == 200 and await r.text() == "ok"
+
+
+async def test_cookie_on_api_host_is_not_a_login(client):
+    """Cookies ignore ports, so every 127.0.0.1 server may hold one: 127.0.0.1 takes only the Bearer token."""
+    ck = {"Cookie": f"board_auth={TOKEN}", "Origin": f"http://board.localhost:{client.bport}"}
+    assert (await client.get("/api/board", headers=ck)).status == 401
+    assert (await client.post("/api/resume", headers=ck, json={"session_id": "x"})).status == 401
+    assert (await client.get("/ws", headers={**ck, "Upgrade": "websocket", "Connection": "Upgrade"})).status == 401
+    r = await client.get("/", headers=ck, allow_redirects=False)
+    assert r.status == 302 and "Set-Cookie" not in r.headers
+    assert (await client.get("/api/board", headers={**page(client), **BEARER})).status == 401  # nor Bearer the page
+
+
+async def test_page_origin_only(client):
+    for origin in (f"http://127.0.0.1:{client.bport}", f"http://localhost:{client.bport}"):
+        h = {**cookie(client), "Origin": origin}
+        assert (await client.post("/api/resume", headers=h, json={"session_id": "x"})).status == 403, origin
+        assert (await client.get("/ws", headers=h)).status == 403, origin
+
+
+@pytest.mark.parametrize("path", ["/", f"/login?t={TOKEN}&x=a%20b", "/static/style.css", "/manifest.webmanifest",
+                                  "/sw.js", "/offline.html"])
+async def test_api_host_sends_browsers_to_the_page(client, path):
+    """A window that lands on 127.0.0.1 moves to board.localhost before any cookie is set."""
+    for method in ("get", "head"):
+        r = await getattr(client, method)(path, allow_redirects=False)
+        assert r.status == 302, (method, path)
+        assert r.headers["Location"] == f"http://board.localhost:{client.bport}{path}"
+        assert "Set-Cookie" not in r.headers
+        assert r.headers["X-Frame-Options"] == "DENY" and r.headers["Cache-Control"] == "no-store"
+    r = await client.get(f"/login?t={TOKEN}", headers=BEARER, allow_redirects=False)  # even with Bearer
+    assert r.status == 302 and "Set-Cookie" not in r.headers
+    assert (await client.post("/", allow_redirects=False)).status == 401  # a browser only navigates with GET
 
 
 async def test_login_sets_cookie_and_redirects(client):
-    r = await client.get(f"/login?t={TOKEN}", allow_redirects=False)
+    r = await client.get(f"/login?t={TOKEN}", headers=page(client), allow_redirects=False)
     assert r.status == 302 and r.headers["Location"] == "/"
     c = r.headers["Set-Cookie"]
     for part in COOKIE_PARTS:
@@ -89,7 +138,7 @@ COOKIE_PARTS = ("board_auth=", "HttpOnly", "SameSite=Strict", "Max-Age=2592000",
 
 async def test_index_refreshes_the_cookie(client):
     """Each load of the page slides the cookie another 30 days: an app opened monthly never locks out."""
-    r = await client.get("/", headers=COOKIE)
+    r = await client.get("/", headers=cookie(client))
     assert r.status == 200
     c = r.headers["Set-Cookie"]
     assert f"board_auth={TOKEN}" in c
@@ -99,13 +148,13 @@ async def test_index_refreshes_the_cookie(client):
 
 async def test_page_401_explains_login_without_any_token(client):
     for h in ({}, {"Cookie": "board_auth=zzz-secret-probe"}):
-        r = await client.get("/", headers=h, allow_redirects=False)
+        r = await client.get("/", headers={**page(client), **h}, allow_redirects=False)
         body = await r.text()
         assert r.status == 401 and r.content_type == "text/html"
         assert "bash ~/.claude/skills/tmux-orchestrator/board/board.sh login" in body
         assert TOKEN not in body and "zzz-secret-probe" not in body
         assert r.headers["Cache-Control"] == "no-store" and "Set-Cookie" not in r.headers
-    r = await client.get("/api/board")  # API calls stay a plain 401
+    r = await client.get("/api/board", headers=page(client))  # API calls stay a plain 401
     assert r.status == 401 and r.content_type == "text/plain" and await r.text() == "unauthorized"
 
 
@@ -113,9 +162,11 @@ async def test_cookie_state_for_board_sh(client, monkeypatch):
     """board.sh opens the installed app only while the server knows it set a cookie that is still good."""
     now = [1_000_000.0]
     monkeypatch.setattr(servermod, "_wall", lambda: now[0])
-    assert (await client.get("/api/cookie", headers=COOKIE)).status == 403  # bearer only
+    assert (await client.get("/api/cookie", headers=cookie(client))).status == 403  # bearer only
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
-    await client.get(f"/login?t={TOKEN}", allow_redirects=False)
+    await client.get(f"/login?t={TOKEN}", allow_redirects=False)  # on 127.0.0.1: moved on, no cookie
+    assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
+    await client.get(f"/login?t={TOKEN}", headers=page(client), allow_redirects=False)
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
     now[0] += 30 * 24 * 3600 - 3599  # under an hour left: too close to call
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
@@ -123,19 +174,19 @@ async def test_cookie_state_for_board_sh(client, monkeypatch):
     r = await client.get("/", headers=BEARER)  # not a browser window: no cookie handed out, nothing learnt
     assert r.status == 200 and "Set-Cookie" not in r.headers
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": False}
-    await client.get("/", headers=COOKIE)  # the page loads: slid another 30 days
+    await client.get("/", headers=cookie(client))  # the page loads: slid another 30 days
     assert await (await client.get("/api/cookie", headers=BEARER)).json() == {"fresh": True}
 
 
 async def test_bad_token_403_no_echo(client):
-    r = await client.get("/login?t=zzz-secret-probe")
+    r = await client.get("/login?t=zzz-secret-probe", headers=page(client))
     body = await r.text()
     assert r.status == 403 and "board.sh open" in body and "zzz-secret-probe" not in body
     assert "Set-Cookie" not in r.headers
 
 
 async def test_api_board_cookie_no_store(client):
-    r = await client.get("/api/board", headers=COOKIE)
+    r = await client.get("/api/board", headers=cookie(client))
     assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
     assert set(await r.json()) == {"groups", "ended", "badge"}
 
@@ -146,7 +197,7 @@ async def test_api_board_has_no_text_fields(client, source):
             state=State.WORKING, since=None, word=None, pane="%1", session="orch-a",
             openable=True, resume_command=None, resume_button=False, session_id=None)])], ended=[])
     await asyncio.sleep(0.3)  # one poll picks the new board up
-    j = await (await client.get("/api/board", headers=COOKIE)).json()
+    j = await (await client.get("/api/board", headers=cookie(client))).json()
     row = j["groups"][0]["rows"][0]
     assert "text" not in row and "message" not in row and "screen" not in row
 
@@ -159,8 +210,8 @@ async def test_bearer_works_without_origin(client):
 
 
 async def test_ws_rejects_wrong_origin(client):
-    for origin in (None, "http://evil.com", f"http://localhost:{client.bport}"):
-        h = dict(COOKIE)
+    for origin in (None, "http://evil.com", f"http://localhost:{client.bport}", f"http://127.0.0.1:{client.bport}"):
+        h = cookie(client)
         if origin:
             h["Origin"] = origin
         r = await client.get("/ws", headers=h)
@@ -168,14 +219,14 @@ async def test_ws_rejects_wrong_origin(client):
 
 
 async def test_cookie_post_needs_origin(client):
-    r = await client.post("/api/open", headers=COOKIE, json={})
+    r = await client.post("/api/open", headers=cookie(client), json={})
     assert r.status == 403
     r = await client.post("/api/open", headers=BEARER, json={})
     assert r.status == 400  # past the guard; the body names no session
 
 
 async def test_ws_sends_board_on_connect(client):
-    h = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    h = page_headers(client)
     ws = await client.ws_connect("/ws", headers=h)
     m = await ws.receive_json()
     assert m["type"] == "board" and "groups" in m["board"]
@@ -183,7 +234,7 @@ async def test_ws_sends_board_on_connect(client):
 
 
 async def test_ws_broadcast_on_change_only(client, source):
-    h = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    h = page_headers(client)
     ws = await client.ws_connect("/ws", headers=h)
     await ws.receive_json()
     with pytest.raises(asyncio.TimeoutError):
@@ -196,7 +247,7 @@ async def test_ws_broadcast_on_change_only(client, source):
 
 
 async def test_poll_loop_survives_collect_error(client, source):
-    h = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    h = page_headers(client)
     ws = await client.ws_connect("/ws", headers=h)
     await ws.receive_json()
     source.fail = True
@@ -216,21 +267,21 @@ async def test_static_serving(client, monkeypatch, tmp_path):
     (tmp_path / "static" / "x.js").write_bytes(b"var x;")
     (tmp_path.parent / "secret.txt").write_bytes(b"outside")
     monkeypatch.setattr("board.server.STATIC_DIR", tmp_path)
-    r = await client.get("/", headers=COOKIE)
+    r = await client.get("/", headers=cookie(client))
     assert r.status == 200 and await r.read() == b"<html>idx</html>"
     assert r.headers["Cache-Control"] == "no-store"
     client.session.cookie_jar.clear()  # GET / just refreshed the cookie into the client's jar
-    r = await client.get("/")
+    r = await client.get("/", headers=page(client))
     assert r.status == 401 and await r.read() == b"<html>log in</html>"
-    r = await client.get("/sw.js")
+    r = await client.get("/sw.js", headers=page(client))
     assert r.status == 200 and await r.read() == b"// sw"
-    r = await client.get("/static/static/x.js")
+    r = await client.get("/static/static/x.js", headers=page(client))
     assert r.status == 200 and await r.read() == b"var x;"
-    assert (await client.get("/offline.html")).status == 404
-    assert (await client.get("/static/missing.js")).status == 404
+    assert (await client.get("/offline.html", headers=page(client))).status == 404
+    assert (await client.get("/static/missing.js", headers=page(client))).status == 404
     from yarl import URL
     for raw in ("/static/..%2fsecret.txt", "/static/%2e%2e/secret.txt"):
-        assert (await client.get(URL(raw, encoded=True))).status == 404
+        assert (await client.get(URL(raw, encoded=True), headers=page(client))).status == 404
 
 
 async def test_security_headers_on_every_response(client):
@@ -241,24 +292,25 @@ async def test_security_headers_on_every_response(client):
         "X-Content-Type-Options": "nosniff",
     }
     responses = [
-        await client.get("/", allow_redirects=False),  # first: GET / with the cookie puts it in the client's jar
-        await client.get("/", headers=COOKIE),
-        await client.get("/api/board", headers=COOKIE),
-        await client.get("/login?t=bad"),
-        await client.get(f"/login?t={TOKEN}", allow_redirects=False),
+        await client.get("/", headers=page(client), allow_redirects=False),  # first: GET / with a cookie fills the jar
+        await client.get("/", headers=cookie(client)),
+        await client.get("/api/board", headers=cookie(client)),
+        await client.get("/login?t=bad", headers=page(client)),
+        await client.get(f"/login?t={TOKEN}", headers=page(client), allow_redirects=False),
         await client.get("/healthz"),
         await client.get("/healthz", headers={"Host": "evil.com"}),
-        await client.get("/static/none.js"),
-        await client.get("/nope", headers=COOKIE),
+        await client.get("/static/none.js", headers=page(client)),
+        await client.get("/nope", headers=cookie(client)),
+        await client.get("/", allow_redirects=False),  # 127.0.0.1: moved to board.localhost
     ]
-    assert [r.status for r in responses][:2] == [401, 200] and [r.status for r in responses][5:7] == [200, 421]
+    assert [r.status for r in responses] == [401, 200, 200, 403, 302, 200, 421, 404, 404, 302]
     for r in responses:
         for k, v in want.items():
             assert r.headers.get(k) == v, (r.status, k)
 
 
 async def test_shutdown_closes_open_ws_promptly(client):
-    h = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    h = page_headers(client)
     ws = await client.ws_connect("/ws", headers=h)
     await ws.receive_json()
     await asyncio.wait_for(client.app.shutdown(), 2)
@@ -268,15 +320,15 @@ async def test_shutdown_closes_open_ws_promptly(client):
 
 async def test_cookie_unsafe_methods_need_origin(client):
     for method in ("put", "delete", "patch", "post"):
-        r = await getattr(client, method)("/api/board", headers=COOKIE)
+        r = await getattr(client, method)("/api/board", headers=cookie(client))
         assert r.status == 403, method
     # Origin present: guard passes (route has no such method: 405, not 403)
-    ok = {**COOKIE, "Origin": f"http://127.0.0.1:{client.bport}"}
+    ok = page_headers(client)
     assert (await client.put("/api/board", headers=ok)).status == 405
     assert (await client.post("/api/board", headers=ok)).status == 405
     assert (await client.delete("/api/board", headers=BEARER)).status == 405
     # Upgrade header on any path needs Origin too
-    r = await client.get("/api/board", headers={**COOKIE, "Upgrade": "websocket"})
+    r = await client.get("/api/board", headers={**cookie(client), "Upgrade": "websocket"})
     assert r.status == 403
 
 
@@ -348,7 +400,7 @@ def mkrow(pane, session, **kw) -> Row:
 
 
 def page_headers(c):
-    return {**COOKIE, "Origin": f"http://127.0.0.1:{c.bport}"}
+    return {**cookie(c), "Origin": f"http://board.localhost:{c.bport}"}
 
 
 async def connect(c):
@@ -555,7 +607,7 @@ async def test_api_resume_ended_orchestrator_new_session(fake_claude, make_clien
     assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
     await until(fake_claude.ran.exists)
     assert fake_claude.ran.read_text().splitlines() == ["--resume", "sid-9", "-n", "orch-n"]
-    r = await c.post("/api/resume", headers={**COOKIE, "Origin": f"http://127.0.0.1:{c.bport}"},
+    r = await c.post("/api/resume", headers=page_headers(c),
                      json={"session_id": "sid-9"})
     assert r.status == 409
     await ws.close()
@@ -722,14 +774,14 @@ def _refs(html: str) -> list[str]:
 
 
 async def test_index_references_exist(client):
-    r = await client.get("/", headers=COOKIE)
+    r = await client.get("/", headers=cookie(client))
     assert r.status == 200
     html = await r.text()
     refs = _refs(html)
     assert refs
     for ref in refs:
         assert ref.startswith("/static/") or ref == "/manifest.webmanifest", ref
-        assert (await client.get(ref)).status == 200, ref
+        assert (await client.get(ref, headers=page(client))).status == 200, ref
     assert "<style" not in html
     import re
     assert not re.search(r'\son[a-z]+=', html)
@@ -737,29 +789,29 @@ async def test_index_references_exist(client):
 
 
 async def test_offline_page_assets_and_text(client):
-    r = await client.get("/offline.html")
+    r = await client.get("/offline.html", headers=page(client))
     assert r.status == 200
     html = await r.text()
     assert "The board isn't running" in html
     assert "bash ~/.claude/skills/tmux-orchestrator/board/board.sh open" in html
     for ref in _refs(html):
-        assert (await client.get(ref)).status == 200, ref
-    assert (await client.get("/sw.js")).status == 200
+        assert (await client.get(ref, headers=page(client))).status == 200, ref
+    assert (await client.get("/sw.js", headers=page(client))).status == 200
 
 
 async def test_manifest_public(client):
-    r = await client.get("/manifest.webmanifest")
+    r = await client.get("/manifest.webmanifest", headers=page(client))
     assert r.status == 200
     import json
     m = json.loads(await r.text())
     assert m["name"] == m["short_name"] == "Conversation board"
     assert m["display"] == "standalone" and m["start_url"] == "/"
     for icon in m["icons"]:
-        assert (await client.get(icon["src"])).status == 200
+        assert (await client.get(icon["src"], headers=page(client))).status == 200
 
 
 def test_real_static_has_no_hardcoded_origin():
-    for name in ("app.js", "index.html", "offline.html", "relogin.html", "sw.js"):
+    for name in ("app.js", "index.html", "offline.html", "relogin.html", "sw.js", "manifest.webmanifest"):
         text = (REAL_STATIC / name).read_text()
         assert "127.0.0.1" not in text and "localhost" not in text and "innerHTML" not in text, name
 

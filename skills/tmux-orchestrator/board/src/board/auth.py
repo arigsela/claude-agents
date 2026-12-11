@@ -48,12 +48,25 @@ def token_matches(candidate: str | None, token: str) -> bool:
     return hmac.compare_digest(candidate.encode("utf-8"), token.encode("utf-8"))
 
 
-def host_ok(request: web.Request, port: int) -> bool:
-    return request.headers.get("Host") == f"127.0.0.1:{port}"
+PAGE_HOST = "board.localhost"  # the page's own name: cookies ignore ports, so on 127.0.0.1 every local server got it
+
+
+def page_host(port: int) -> str:
+    return f"{PAGE_HOST}:{port}"
+
+
+def host_kind(request: web.Request, port: int) -> str | None:
+    """"page" for board.localhost:<port> (browsers, cookie), "api" for 127.0.0.1:<port> (board.sh, Bearer)."""
+    host = request.headers.get("Host")
+    if host == page_host(port):
+        return "page"
+    if host == f"127.0.0.1:{port}":
+        return "api"
+    return None
 
 
 def origin_ok(request: web.Request, port: int) -> bool:
-    return request.headers.get("Origin") == f"http://127.0.0.1:{port}"
+    return request.headers.get("Origin") == f"http://{page_host(port)}"
 
 
 def bearer_ok(request: web.Request, token: str) -> bool:
@@ -66,5 +79,9 @@ def cookie_ok(request: web.Request, token: str) -> bool:
     return token_matches(request.cookies.get(COOKIE), token)
 
 
-def authed(request: web.Request, token: str) -> bool:
-    return bearer_ok(request, token) or cookie_ok(request, token)
+def authed(request: web.Request, token: str, port: int) -> bool:
+    """The page host takes only the cookie, the API host only the Bearer token."""
+    kind = host_kind(request, port)
+    if kind == "page":
+        return cookie_ok(request, token)
+    return kind == "api" and bearer_ok(request, token)

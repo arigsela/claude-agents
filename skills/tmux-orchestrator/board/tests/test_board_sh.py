@@ -180,6 +180,19 @@ def windowed(env) -> dict:
     return e
 
 
+def test_no_window_still_answers_on_both_hosts(env):
+    """BOARD_NO_WINDOW opens nothing; the page's host and board.sh's host both reach the server it started."""
+    assert run(env, "login").returncode == 0 and opened(env) == []
+    for host, status in ((f"board.localhost:{PORT}", 401), (f"127.0.0.1:{PORT}", 302)):
+        c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
+        c.request("GET", "/", headers={"Host": host})
+        r = c.getresponse()
+        assert r.status == status, host
+        if status == 302:
+            assert r.getheader("Location") == f"http://board.localhost:{PORT}/"
+        c.close()
+
+
 def test_login_no_window(env):
     r = run(env, "login")
     assert r.returncode == 0, r.stderr
@@ -194,7 +207,7 @@ def test_login_opens_chrome_at_the_login_link(env):
     assert r.returncode == 0, r.stderr
     token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
     assert token not in r.stdout + r.stderr
-    assert opened(env) == [f"-na Google Chrome --args --app=http://127.0.0.1:{PORT}/login?t={token}"]
+    assert opened(env) == [f"-na Google Chrome --args --app=http://board.localhost:{PORT}/login?t={token}"]
 
 
 def test_open_installed_app_only_while_the_cookie_is_known_good(env):
@@ -204,10 +217,11 @@ def test_open_installed_app_only_while_the_cookie_is_known_good(env):
     app.mkdir(parents=True)
     assert run(e, "open").returncode == 0
     token = Path(env["BOARD_STATE_DIR"], "token").read_text().strip()
-    assert opened(env) == [f"-na Google Chrome --args --app=http://127.0.0.1:{PORT}/login?t={token}"]
-    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)
-    c.request("GET", f"/login?t={token}")  # what that window does: the server sets the cookie
-    assert c.getresponse().status == 302
+    assert opened(env) == [f"-na Google Chrome --args --app=http://board.localhost:{PORT}/login?t={token}"]
+    c = http.client.HTTPConnection("127.0.0.1", PORT, timeout=5)  # what that window does: Chrome sends the Host
+    c.request("GET", f"/login?t={token}", headers={"Host": f"board.localhost:{PORT}"})
+    resp = c.getresponse()
+    assert resp.status == 302 and "board_auth=" in resp.getheader("Set-Cookie", "")
     c.close()
     assert run(e, "open").returncode == 0
     assert opened(env)[1:] == [str(app)]

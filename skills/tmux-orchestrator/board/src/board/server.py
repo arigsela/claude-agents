@@ -14,8 +14,8 @@ from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, cookie_ok, host_ok, load_or_create_token,
-                   origin_ok, token_matches)
+from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_kind, load_or_create_token, origin_ok,
+                   page_host, token_matches)
 from .checkpoint import WordCache
 from .collect import collect
 from .config import DEFAULT_PORT, profiles, state_dir
@@ -28,6 +28,7 @@ log = logging.getLogger("board")
 
 STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
 PUBLIC_PATHS = {"/healthz", "/login", "/manifest.webmanifest", "/sw.js", "/offline.html"}
+BROWSER_PATHS = (PUBLIC_PATHS - {"/healthz"}) | {"/"}  # and /static/*: what a window loads
 CTX = web.AppKey("ctx", SimpleNamespace)
 NO_STORE = {"Cache-Control": "no-store"}
 OUTBOX_MAX = 32        # text frames queued for one page; a page this far behind has stopped reading
@@ -50,26 +51,41 @@ def _is_public(path: str) -> bool:
     return path in PUBLIC_PATHS or path.startswith("/static/")
 
 
+def _browser_path(path: str) -> bool:
+    return path in BROWSER_PATHS or path.startswith("/static/")
+
+
 @web.middleware
 async def guard(request: web.Request, handler):
+    """board.localhost:<port> is the page: cookie only, Origin checked. 127.0.0.1:<port> is board.sh's: Bearer only,
+    and a browser that lands there is sent to board.localhost before any cookie is set. Any other Host: 421."""
     app = request.app
-    if not host_ok(request, app[CTX].port):
+    port, token = app[CTX].port, app[CTX].token
+    kind = host_kind(request, port)
+    if kind is None:
         return web.Response(status=421, text="misdirected request")
+    if request.path == "/healthz":
+        return await handler(request)
+    if kind == "api":
+        if request.path != "/login" and authed(request, token, port):
+            return await handler(request)
+        if request.method in ("GET", "HEAD") and _browser_path(request.path):
+            return web.Response(status=302, headers={"Location": f"http://{page_host(port)}{request.path_qs}",
+                                                     **NO_STORE})
+        return web.Response(status=401, text="unauthorized", headers=NO_STORE)
     if _is_public(request.path):
         return await handler(request)
-    token = app[CTX].token
-    if not authed(request, token):
+    if not authed(request, token, port):
         if request.path == "/" and request.method in ("GET", "HEAD"):  # a window opening the board: say how
             return web.Response(status=401, text=(STATIC_DIR / "relogin.html").read_text(),
                                 content_type="text/html", headers=NO_STORE)
         return web.Response(status=401, text="unauthorized", headers=NO_STORE)
-    # Cookies ride along on cross-site requests; Bearer headers do not.
+    # The cookie rides along on cross-site requests: anything that changes state, and the WebSocket, needs Origin.
     needs_origin = (request.method not in ("GET", "HEAD", "OPTIONS")
                     or request.headers.get("Upgrade", "").lower() == "websocket"
                     or request.path == "/ws")
-    if needs_origin and not bearer_ok(request, token):
-        if not origin_ok(request, app[CTX].port):
-            return web.Response(status=403, text="bad origin")
+    if needs_origin and not origin_ok(request, port):
+        return web.Response(status=403, text="bad origin")
     return await handler(request)
 
 
@@ -96,7 +112,7 @@ def _set_cookie(app: web.Application, resp: web.StreamResponse) -> None:
     app[CTX].cookie_until = _wall() + COOKIE_MAX_AGE
 
 
-async def login(request: web.Request) -> web.Response:  # redirects by raising
+async def login(request: web.Request) -> web.Response:  # redirects by raising; guard lets only board.localhost in
     if not token_matches(request.query.get("t"), request.app[CTX].token):
         return web.Response(status=403, text=LOGIN_HELP, headers=NO_STORE)
     resp = web.HTTPFound("/")
@@ -113,7 +129,7 @@ def _file(relative: str, headers: dict | None = None) -> web.StreamResponse:
 
 async def index(request: web.Request) -> web.StreamResponse:
     resp = _file("index.html", NO_STORE)
-    if cookie_ok(request, request.app[CTX].token):  # a window: sliding, so a board opened monthly stays logged in
+    if host_kind(request, request.app[CTX].port) == "page":  # a window (cookie): sliding, so monthly use stays in
         _set_cookie(request.app, resp)
     return resp
 
@@ -598,5 +614,5 @@ def main(argv: list[str] | None = None) -> None:
     token = load_or_create_token(state_dir(Path.home()))
     words = WordCache()
     app = make_app(token, args.port, lambda: collect(Path.home(), datetime.now(), words))
-    log.info("board listening on 127.0.0.1:%d", args.port)
+    log.info("board listening on 127.0.0.1:%d, page http://%s/", args.port, page_host(args.port))
     web.run_app(app, host="127.0.0.1", port=args.port, access_log=None, print=None)
