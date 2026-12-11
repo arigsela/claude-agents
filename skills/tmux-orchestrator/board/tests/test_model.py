@@ -1,7 +1,8 @@
 import json
+from dataclasses import fields
 
 from board.ended import Ended
-from board.model import ROW_KEYS, Seen, State, badge, board_state, build_board, outside_state, to_json
+from board.model import ROW_KEYS, Row, Seen, State, badge, board_state, build_board, outside_state, to_json
 from board.sessions import LiveSession
 from board.tmuxdata import Pane
 
@@ -198,3 +199,7 @@ def test_to_json_has_no_text_fields():
     assert rj["state"] == "your-turn" and rj["unseen"] is True
     assert j["ended"][0]["session_id"] == "e"
     json.dumps(j)
+
+
+def test_row_keys_guard_forces_deliberate_edit():
+    assert {f.name for f in fields(Row)} | {"unseen"} == ROW_KEYS

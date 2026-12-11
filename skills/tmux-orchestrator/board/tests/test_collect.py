@@ -104,3 +104,14 @@ def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
             return "DONE"
     b = C.collect(tmp_path, NOW, W())
     assert b.groups[0].rows[0].word == "DONE"
+
+
+def test_collect_skips_ended_when_sessions_source_fails(wired, monkeypatch, tmp_path):
+    calls = []
+
+    def boom(profs):
+        raise ValueError("x")
+    monkeypatch.setattr(C, "read_live_sessions", boom)
+    monkeypatch.setattr(C, "ended_today", lambda *a, **k: calls.append(1) or [])
+    b = C.collect(tmp_path, NOW, WordCache())
+    assert b.ended == [] and calls == []

@@ -1,6 +1,6 @@
 """Pure model: states, the orchestrator tree, order, badge and JSON. No I/O."""
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 
@@ -55,7 +55,11 @@ class Row:
     session_id: str | None
 
 
-ROW_KEYS = frozenset(f.name for f in fields(Row)) | {"unseen"}
+# Fixed on purpose: names, states, times and words only. Adding a Row field must be a deliberate edit here.
+ROW_KEYS = frozenset({
+    "key", "name", "title", "cwd", "profile", "role", "state", "since", "word",
+    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "unseen",
+})
 
 
 @dataclass
