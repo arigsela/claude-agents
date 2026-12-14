@@ -82,6 +82,27 @@
     });
   }
   wheelToTmux(term, sendBytes);
+
+  // Select to copy. tmux, and Claude through it, copy a selection by sending the terminal OSC 52. xterm.js ignores
+  // that unless told otherwise, so the highlight vanished and nothing was copied. Only setting the clipboard is
+  // honoured: a request to read it ("?") is never answered.
+  function clipboardFromTmux(t) {
+    t.parser.registerOscHandler(52, (data) => {
+      const b64 = data.slice(data.indexOf(";") + 1);
+      if (!data.includes(";") || !b64 || b64 === "?" || b64.length > 2000000) return true;
+      let text = "";
+      try {
+        text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+      } catch (e) { return true; }
+      if (text && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => setStatus(`Copied ${text.length} character${text.length === 1 ? "" : "s"}`, false),
+          () => setStatus("Copy failed: click the board window, then select again", true));
+      }
+      return true;
+    });
+  }
+  clipboardFromTmux(term);
   term.onData((d) => sendBytes(encoder.encode(d)));
   term.onBinary((d) => sendBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
 
@@ -343,6 +364,7 @@
   });
   shellTerm.onBinary((d) => shellBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
   wheelToTmux(shellTerm, shellBytes);
+  clipboardFromTmux(shellTerm);
 
   function toggleShell(want) {
     shellOpen = typeof want === "boolean" ? want : !shellOpen;

@@ -462,4 +462,7 @@ That is a real shell, so the panel is a second terminal, not a command box. The 
   apart by `wheelDeltaY`, which is 3 x `deltaY` for a trackpad. Both terminals use it.
 - Static files went out with no `Cache-Control`, so Chrome could reuse an old `app.js` after a reload. They now
   carry `no-cache`: the browser keeps its copy and asks before each use.
+- **Select to copy** (Ari, 2026-12-14). A drag-selection vanished and nothing was copied: tmux copies by sending the
+  terminal OSC 52, which xterm.js ignores by default. The page now handles OSC 52 for both terminals and writes the
+  text to the clipboard. It honours only a set; a request to read the clipboard (`?`) is never answered.
 

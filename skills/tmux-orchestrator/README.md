@@ -288,6 +288,10 @@ tmux session named `board-shell`, so it has your usual `PATH`, aliases and funct
   command carries on, and the panel shows it again when you come back.
 - Drag the panel's top edge to resize it.
 
+Selecting text in either terminal copies it: drag over it, and it is on the clipboard when you
+let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's
+`set-clipboard` at `external` or `on`.
+
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
