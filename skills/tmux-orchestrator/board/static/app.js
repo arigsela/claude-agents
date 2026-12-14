@@ -442,6 +442,7 @@
     e.preventDefault();
     const grip = $("shell-grip"), main = $("main");
     grip.setPointerCapture(e.pointerId);
+    grip.classList.add("dragging");
     const move = (ev) => {
       const box = main.getBoundingClientRect();
       const h = Math.round(Math.min(box.height - 80, Math.max(90, box.bottom - ev.clientY)));
@@ -449,11 +450,18 @@
       localStorage.setItem("board.shellH", String(h));
     };
     const up = () => {
+      grip.classList.remove("dragging");
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
+  $("shell-grip").addEventListener("dblclick", () => {  // back to the size the panel starts with
+    $("shell-panel").style.removeProperty("--shell-h");
+    localStorage.removeItem("board.shellH");
   });
 
   function resume(sessionId) {

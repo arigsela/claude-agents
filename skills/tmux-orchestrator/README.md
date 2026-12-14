@@ -286,7 +286,7 @@ tmux session named `board-shell`, so it has your usual `PATH`, aliases and funct
   one runs. `exit` closes a tab.
 - Hiding the panel, closing the board or restarting its server leaves the shells running: a long
   command carries on, and the panel shows it again when you come back.
-- Drag the panel's top edge to resize it.
+- Drag the bar between the conversation and the shell to resize it. Double-click the bar for the default size.
 
 Selecting text in either terminal copies it: drag over it, and it is on the clipboard when you
 let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's

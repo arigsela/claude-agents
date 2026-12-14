@@ -511,3 +511,10 @@ chose to show each item's one-line label, not only its time and conversation.
   first model-written text other than a status word that the board shows, by Ari's decision above.
 - **Not covered:** cloud scheduled tasks, and anything that waits without `sleep`.
 
+## Shell resize bar (Ari, 2026-12-14)
+
+Ari asked for a way to change the shell's height. The grip was already there but was 5px, had no colour, and sat
+mostly under the conversation above it (a negative margin put it behind a positioned element), so about 2px could
+be grabbed. It is now a 9px bar with a handle mark that lights up on hover and while dragged. A double-click
+returns the panel to its default height.
+
