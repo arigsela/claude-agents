@@ -234,7 +234,10 @@ borders stay grey.
 ## The board
 
 The board is a local web app in its own Chrome app window. It lists every Claude Code
-conversation on this Mac, needs-you first, and shows the selected one in a live tmux terminal.
+conversation on this Mac and shows the selected one in a live tmux terminal. The list keeps
+its order: orchestrators in the order their tmux sessions started, oldest first, each with its
+agents in pane order, then the conversations outside tmux. A change of state recolours a dot and
+never moves a row; the badge and Next waiting find the ones that need you.
 It needs `uv` and Google Chrome. The hooks from setup step 5 give it exact states.
 
 The dot by each name (hover it for the meaning):
@@ -253,10 +256,13 @@ Red and orange rows always count in the Dock badge. Green and blue ones count un
 Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
 before that rule reads as green.
 
-The top bar shows plan usage per profile: the weekly figure, and the 5-hour one when Claude Code
-reports it. Hover a figure for its reset time. It comes from the JSON Claude Code sends its status
-line, which the claude-console handler saves under `/tmp/claude-console/sessions`; without that
-handler the bar says "no data yet". On the right: how many conversations need you, are working
+The top bar shows plan usage per profile: the weekly limit, and the 5-hour one when Claude Code
+reports it. Each shows how much is left, a bar with a tick for how much of the week (or 5 hours)
+has gone by, and when it resets, with a countdown. The bar turns orange when you are using it
+faster than the time passes. The figures cover all models together: Claude Code reports no
+per-model limit to status lines, so there is no figure for one model alone. They come from the
+JSON Claude Code sends its status line, which the claude-console handler saves under
+`/tmp/claude-console/sessions`; without that handler the bar says "no data yet". On the right: how many conversations need you, are working
 or are done, and how many PRs are ready.
 
 A conversation that opened a PR gets a label for it while the PR is open and not a draft
@@ -266,7 +272,7 @@ with its active account, at most every 2 minutes per PR. Only PRs it reads as op
 merged, closed and draft PRs show nothing, and so do PRs that account cannot read.
 
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
-groups appear at the top, and Auto goes back to sorting by urgency.
+groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
 First run: this starts the server if it is not running and opens the window.
 
@@ -367,8 +373,8 @@ Limits:
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.
 - PR states come from the active `gh` account. A PR in a repository that account cannot read
   shows no label until `gh` is switched to one that can.
-- While a manual order is set, needs-you groups no longer move to the top. Their colour, the
-  badge and Next waiting still find them.
+- Needs-you rows no longer move to the top of the list. Their colour, the badge and Next waiting
+  find them.
 
 When the board is running, `tmux-claude` opens new sessions in it and leaves its terminal alone.
 `tmux-claude --attach` keeps the old behaviour and attaches that terminal.

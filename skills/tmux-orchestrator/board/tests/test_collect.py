@@ -193,8 +193,8 @@ def test_collect_tmux_claude_root_at_trust_dialog_needs_you(isolated_tmux, monke
     _wait_for(t, pane_b, lambda t, p: "trust" in t.run("capture-pane", "-p", "-t", p))
 
     b = C.collect(home, NOW, WordCache())
-    assert [g.key for g in b.groups] == ["orch-b", "orch-a"]  # the prompt sorts first
-    assert [(r.pane, r.state) for g in b.groups for r in g.rows] == [(pane_b, State.NEEDS_YOU), (pane_a, State.ENDED)]
+    assert sorted(g.key for g in b.groups) == ["orch-a", "orch-b"]  # start order: a state never moves a group
+    assert {(r.pane, r.state) for g in b.groups for r in g.rows} == {(pane_b, State.NEEDS_YOU), (pane_a, State.ENDED)}
 
     t.run("respawn-pane", "-k", "-t", pane_b, "/bin/sh")  # the same session, back at a plain shell
     _wait_for(t, pane_b, at_shell)

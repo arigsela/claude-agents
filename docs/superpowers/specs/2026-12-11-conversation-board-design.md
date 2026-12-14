@@ -407,3 +407,16 @@ Ari asked for all three and left the design to the builder. The calls:
   The order is kept server-side in `~/.claude/board/order.json`. Groups not in it come first, in urgency order. Auto
   clears it. Rows inside a group keep sorting by state.
 
+## Stable list order and a fuller usage bar (Ari, 2026-12-14)
+
+- **Order.** Ari saw the list change order suddenly: rows sorted by state, so every state change moved them. The list
+  now keeps its order: tmux sessions in the order they started (`#{session_created}`, oldest first, ties by name),
+  agents in pane order, the outside group last, its rows by process id. A state change recolours the dot only; the
+  badge, the colours and Next waiting carry urgency. A dragged order still wins; groups not in it now go to the
+  bottom, so a new session never moves the others. The Auto button became Reset order.
+- **Usage.** "Claude week 39%" was not enough. Each window now shows how much is left, a bar with a tick for how much
+  of the window has passed, the reset day and time, and a countdown; it turns orange when usage runs ahead of the
+  time passed. Ari asked how much Fable is left: Claude Code's status-line JSON documents only `five_hour`,
+  `seven_day` and a gateway `spend_limit` (code.claude.com/docs/en/statusline, checked 2026-12-14), with no per-model
+  window, so the bar says the figures cover all models.
+

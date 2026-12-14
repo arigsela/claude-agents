@@ -45,8 +45,8 @@ def save_order(path: Path, keys: list[str]) -> None:
 
 
 def apply_order(groups: "list[Group]", keys: list[str]) -> "list[Group]":
-    """Groups not in the saved order first, in the urgency order they came in, then the saved order."""
+    """The saved order, then groups not in it, in the order they came in: a new group never moves the others."""
     pos = {k: i for i, k in enumerate(keys)}
     new = [g for g in groups if g.key not in pos]
     placed = sorted((g for g in groups if g.key in pos), key=lambda g: pos[g.key])
-    return new + placed
+    return placed + new

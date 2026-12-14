@@ -22,6 +22,7 @@ def test_list_panes_reads_options(isolated_tmux):
     assert (p.state, p.from_, p.since) == ("done", "orchestrator", "08:29")
     assert (p.pane_id, p.session, p.dead) == (pane, "t", False)
     assert isinstance(p.window_index, int) and isinstance(p.pane_index, int)
+    assert p.created > 1_000_000_000  # session_created, the board's list order
     other = next(q for q in panes if q.pane_id != pane)
     assert (other.agent, other.state, other.from_, other.since) == (None, None, None, None)
 

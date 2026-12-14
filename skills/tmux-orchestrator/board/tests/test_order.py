@@ -10,13 +10,13 @@ def groups(*keys):
     return [Group(k, "outside" if k == "outside" else "tmux", []) for k in keys]
 
 
-def test_apply_order_puts_new_groups_first_then_the_saved_order():
-    gs = groups("new-b", "orch-a", "outside", "orch-c", "new-a")  # already urgency-sorted
+def test_apply_order_puts_the_saved_order_first_then_new_groups():
+    gs = groups("new-b", "orch-a", "outside", "orch-c", "new-a")  # already in start order
     out = apply_order(gs, ["outside", "orch-c", "gone", "orch-a"])
-    assert [g.key for g in out] == ["new-b", "new-a", "outside", "orch-c", "orch-a"]
+    assert [g.key for g in out] == ["outside", "orch-c", "orch-a", "new-b", "new-a"]
 
 
-def test_apply_order_empty_keeps_urgency_order():
+def test_apply_order_empty_keeps_start_order():
     gs = groups("b", "a")
     assert [g.key for g in apply_order(gs, [])] == ["b", "a"]
 

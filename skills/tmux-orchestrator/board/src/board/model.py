@@ -10,7 +10,7 @@ from .sessions import LiveSession
 from .tmuxdata import Pane
 
 
-class State(str, Enum):  # in sort order
+class State(str, Enum):  # most urgent first (the list itself keeps start order)
     NEEDS_YOU = "needs-you"
     ASKS_YOU = "asks-you"              # idle, and its last reply starts NEEDS_YES, NEEDS_CONTEXT or BLOCKED
     YOUR_TURN = "your-turn"
@@ -21,7 +21,6 @@ class State(str, Enum):  # in sort order
     ENDED = "ended"
 
 
-_RANK = {s: i for i, s in enumerate(State)}
 PROMPTS = ("trust", "permission", "question")  # pane states that only Ari may answer
 
 
@@ -106,19 +105,10 @@ def _hhmm(ms: int) -> str | None:
     return datetime.fromtimestamp(ms / 1000).strftime("%H:%M") if ms else None
 
 
-def _since_key(since: str | None) -> tuple[bool, str]:
-    return (since is None, since or "")
-
-
-def _row_key(r: Row) -> tuple:
-    return (_RANK[r.state], *_since_key(r.since))
-
-
-def _group_key(g: Group) -> tuple:
-    top = min(_RANK[r.state] for r in g.rows)
-    sinces = [r.since for r in g.rows if _RANK[r.state] == top]
-    oldest = min(sinces, key=_since_key)
-    return (top, *_since_key(oldest), g.key)
+def _group_key(g: Group, created: dict[str, int]) -> tuple:
+    """Stable on purpose: tmux sessions in the order they started, then the outside group. A state change
+    recolours a row's dot and never moves it."""
+    return (g.kind == "outside", created.get(g.key, 0), g.key)
 
 
 def _pick_root(panes: list[Pane], live_ids: set[str]) -> Pane:
@@ -229,21 +219,23 @@ def build_board(
                                           else agent_command(e, cmd(e.profile), root.pane_id, name))
             rows.append(row)
         head = next(r for r in rows if r.pane == root.pane_id)
-        rest = sorted((r for r in rows if r is not head), key=lambda r: (*_row_key(r), r.name))
+        rest = [r for r in rows if r is not head]  # pane order, from _by_session
         groups.append(Group(sess, "tmux", [head, *rest]))
 
     if outside_live:
         orows = []
-        for s in outside_live:
+        for s in sorted(outside_live, key=lambda s: s.pid):  # roughly the order they started
             t, word = live_title(s), words.get(s.session_id)
             state = with_word(outside_state(s.status), word)
             orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", state,
                              _hhmm(s.status_updated_ms), word, None, None, False,
                              None, False, s.session_id, list(prs.get(s.session_id, []))))
-        orows.sort(key=lambda r: (*_row_key(r), r.name))
         groups.append(Group("outside", "outside", orows))
 
-    groups.sort(key=_group_key)
+    created = {}
+    for p in panes:
+        created[p.session] = min(created.get(p.session, p.created), p.created)
+    groups.sort(key=lambda g: _group_key(g, created))
     return Board(groups, unused)
 
 

@@ -24,8 +24,16 @@ button:hover { border-color: var(--dim); }
   overflow: hidden; }
 #usage, #counts { display: flex; gap: 14px; }
 #counts { margin-left: auto; }
-.u-item { display: flex; gap: 6px; }
+.u-item { display: flex; align-items: center; gap: 14px; }
 .u-prof { color: var(--text); font-weight: 600; }
+.u-win { display: flex; align-items: center; gap: 6px; }
+.u-label { color: var(--text); }
+.u-dim { color: var(--dim); }
+.u-bar { position: relative; width: 90px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.u-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--green); }
+.u-fill.u-warn { background: var(--orange); }
+.u-fill.u-high { background: var(--red); }
+.u-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
 .u-warn { color: var(--orange); }
 .u-high { color: var(--red); font-weight: 700; }
 .c-needs { color: var(--red); }

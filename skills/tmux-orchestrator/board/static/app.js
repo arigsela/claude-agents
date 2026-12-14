@@ -190,6 +190,36 @@
   const when = (epoch) => new Date(epoch * 1000).toLocaleString([],
     { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
+  // "2d 6h", "3h 20m", "12m"
+  function span(secs) {
+    const m = Math.max(0, Math.round(secs / 60)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+  }
+
+  // One limit window: what is left, a bar with a tick for how much of the window has gone by, and the reset.
+  const WINDOWS = [["seven_day", "Week", 7 * 86400], ["five_hour", "5h", 5 * 3600]];
+  function windowEl(w, label, length) {
+    const now = Date.now() / 1000;
+    const gone = Math.min(100, Math.max(0, Math.round(100 * (1 - (w.resets_at - now) / length))));
+    const ahead = w.used > gone + 5;  // using it faster than the window passes
+    const cls = w.used >= 95 ? "u-high" : w.used >= 80 || ahead ? "u-warn" : null;
+    const item = el("span", "u-win");
+    item.appendChild(el("span", "u-label", label));
+    const bar = el("span", "u-bar");
+    const fill = el("span", `u-fill ${cls || ""}`);
+    fill.style.width = `${w.used}%`;
+    const tick = el("span", "u-tick");
+    tick.style.left = `${gone}%`;
+    bar.append(fill, tick);
+    item.append(bar, el("span", cls, `${100 - w.used}% left`),
+      el("span", "u-dim", `resets ${when(w.resets_at)} (in ${span(w.resets_at - now)})`));
+    item.title = `${w.used}% used, ${gone}% of the ${label === "Week" ? "week" : "5 hours"} gone` +
+      (ahead ? ": using it faster than time passes" : "") +
+      `.\nAll models together: Claude Code reports no per-model figure, so there is none for Fable alone.` +
+      `\nLast reported ${when(w.seen)}.`;
+    return item;
+  }
+
   function renderTop() {
     const usage = board.usage || {};
     const u = $("usage");
@@ -197,12 +227,8 @@
     for (const prof of Object.keys(usage).sort()) {
       const item = el("span", "u-item");
       item.appendChild(el("span", "u-prof", prof === "claude" ? "Claude" : prof));
-      for (const [name, label, long] of [["five_hour", "5h", "5-hour"], ["seven_day", "week", "Weekly"]]) {
-        const w = usage[prof][name];
-        if (!w) continue;
-        const s = el("span", w.used >= 95 ? "u-high" : w.used >= 80 ? "u-warn" : null, `${label} ${w.used}%`);
-        s.title = `${long} limit resets ${when(w.resets_at)} (seen ${when(w.seen)})`;
-        item.appendChild(s);
+      for (const [name, label, length] of WINDOWS) {
+        if (usage[prof][name]) item.appendChild(windowEl(usage[prof][name], label, length));
       }
       u.appendChild(item);
     }
@@ -220,6 +246,8 @@
       el("span", c.prs ? "c-prs" : null, `${c.prs || 0} ${c.prs === 1 ? "PR" : "PRs"} ready`));
     $("auto-order").hidden = !(board.order || []).length;
   }
+
+  setInterval(() => { if (!dragged) renderTop(); }, 60000);  // keeps "resets in" current between pushes
 
   // --- drag a group up or down; the server keeps the order ---
   function groupKeys() {
