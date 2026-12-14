@@ -42,7 +42,8 @@ switches Ghostty windows or tmux sessions to find or answer an agent.
 - **Other machines.** This Mac only.
 - **macOS notifications.** They can come later.
 - **Answering conversations that run outside tmux** (two today, in plain terminal tabs). They are listed, marked
-  "outside tmux", and cannot be opened in the app.
+  "outside tmux", and cannot be opened in the app. Since 2026-12-13 a click brings their own terminal forward
+  (see "Conversations outside tmux" below).
 - **Starting new orchestrators or agents from the app.** `tmux-claude` and `agents.sh` stay the way to start them.
 
 ## Anti-goals
@@ -149,7 +150,10 @@ Rules:
   pane running Claude in that session is an agent under it.
 - **A tmux session with no Claude pane** (a session that dropped to its shell) shows as an orchestrator row in state
   `ended`, until the session is gone.
-- **Conversations outside tmux** sit in their own group, "outside tmux", and their rows cannot be opened.
+- **Conversations outside tmux** sit in their own group, "outside tmux", and their rows cannot be opened in the
+  app. A click brings the conversation's own app forward (Ari, 2026-12-13): in Ghostty the exact tab, matched by the
+  Claude process's tty through Ghostty's AppleScript; in VS Code the window that has the conversation's folder open,
+  from VS Code's `storage.json`; any other app found among the process's parents comes forward as it is.
 - **Names:** the session file's `name` (set by `-n`: `orch-a`, `orch-a-agent1`). The agent row shows
   `@agent` (`agent1`) when it is set.
 - **The board's own conversation is listed like any other.** It isn't special.

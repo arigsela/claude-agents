@@ -290,8 +290,11 @@ Security model:
   sends none. Without the token, `/healthz` answers, the page and the static files redirect to
   `board.localhost`, and everything else is refused. `/login` always redirects there, so no
   cookie is ever set for `127.0.0.1`.
-- The page cannot be framed. It sends only pane ids, session names, Claude session ids and
-  keystrokes, never a command line.
+- The page cannot be framed. It sends only pane ids, session names, Claude session ids, outside
+  row keys and keystrokes, never a command line.
+- A click on an outside row runs `ps`, then `osascript` (Ghostty) or `open -a` (other apps), only
+  for a process the current board lists outside tmux. The tty goes to the script as an argument,
+  never as script text.
 - Why `board.localhost`: browsers do not isolate cookies by port. On `127.0.0.1`, every page
   you opened at `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) would
   receive the board's cookie, which is a shell login. On `board.localhost` only that name
@@ -314,7 +317,14 @@ Limits:
 
 - Most elicitation dialogs (question forms) show as needs-you, but you answer them in the terminal.
 - A conversation running outside tmux is listed, marked "outside tmux", and cannot be opened in
-  the app. Use its own terminal tab.
+  the app. A click on it brings its own terminal forward instead:
+  - Ghostty: its exact tab, found by its tty through Ghostty's AppleScript. The first click makes
+    macOS ask whether the board may control Ghostty. Allow it there, or later in System
+    Settings, Privacy & Security, Automation.
+  - VS Code's terminal: the VS Code window that has its folder open, found in VS Code's own
+    window list (`storage.json`). Pick the terminal tab there. If that list is out of date,
+    VS Code may open the folder in a new window.
+  - Any other app: that app comes forward.
 - The window size follows the client used last. If Ghostty is attached to the same session as
   the board, its view resizes when the board's does.
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.

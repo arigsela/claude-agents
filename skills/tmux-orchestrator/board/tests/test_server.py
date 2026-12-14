@@ -894,3 +894,47 @@ def test_page_title_has_no_zero_count():
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30).stdout
     assert out.strip() == '["Conversation board","(3) Conversation board"]'
     assert "<title>Conversation board</title>" in (REAL_STATIC / "index.html").read_text()  # before the first board
+
+
+async def test_ws_jump_only_for_outside_rows(make_client, source):
+    calls = []
+
+    def fake_jump(pid, cwd):
+        calls.append((pid, cwd))
+        if pid == 456:
+            raise servermod.JumpError("Can't tell which app it runs in.")
+        return "Opened its Ghostty tab."
+
+    c = await make_client(jump_fn=fake_jump)
+    source.board = Board(groups=[
+        Group("orch-a", "tmux", [mkrow("%5", "orch-a")]),
+        Group("outside", "outside", [
+            mkrow(None, None, key="pid:123", role="outside", cwd="/w", openable=False),
+            mkrow(None, None, key="pid:456", role="outside", cwd="/v", openable=False),
+        ]),
+    ], ended=[])
+    await asyncio.sleep(0.2)
+    ws = await connect(c)
+    await ws.send_json({"type": "jump", "key": "pid:123"})
+    assert await next_msg(ws, "note") == {"type": "note", "message": "Opened its Ghostty tab."}
+    await ws.send_json({"type": "jump", "key": "pid:456"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "Can't tell which app it runs in."}
+    for key in ("%5", "pid:999", "pid:12a", "pid:", None, 7, ["pid:123"]):
+        await ws.send_json({"type": "jump", "key": key})
+        assert await next_msg(ws, "error") == {"type": "error", "message": "not an outside conversation"}
+    assert calls == [(123, "/w"), (456, "/v")]
+    await ws.close()
+
+
+async def test_ws_jump_unexpected_failure_is_generic(make_client, source):
+    def broken(pid, cwd):
+        raise OSError("secret detail")
+
+    c = await make_client(jump_fn=broken)
+    source.board = Board(groups=[Group("outside", "outside", [
+        mkrow(None, None, key="pid:123", role="outside", openable=False)])], ended=[])
+    await asyncio.sleep(0.2)
+    ws = await connect(c)
+    await ws.send_json({"type": "jump", "key": "pid:123"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "jump failed"}
+    await ws.close()

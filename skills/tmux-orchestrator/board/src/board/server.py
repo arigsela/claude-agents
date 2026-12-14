@@ -1,9 +1,10 @@
-"""Local aiohttp server: token login, board snapshot, WebSocket push, the poll loop, terminals, open and resume."""
+"""Local aiohttp server: token login, board snapshot, WebSocket push, the poll loop, terminals, open, resume, jump."""
 import argparse
 import asyncio
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import time
@@ -21,6 +22,7 @@ from .checkpoint import WordCache
 from .collect import collect
 from .config import DEFAULT_PORT, profiles, state_dir
 from .ended import tmux_safe_name
+from .jump import JumpError, jump
 from .model import Board, Row, Seen, to_json
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
 from .term import PANE_RE, TermError, TmuxClient
@@ -38,6 +40,7 @@ OPEN_WAIT = 8.0        # seconds /api/open waits for a new session to appear (bo
 MAX_COLS = MAX_ROWS = 1000
 PENDING_FOCUS_TTL = 60.0  # seconds a focus from /api/open waits for a page to connect
 COOKIE_MARGIN = 3600.0    # seconds of life a cookie must have left for board.sh to count on it
+OUTSIDE_KEY_RE = re.compile(r"pid:(\d{1,10})")  # an outside row's key
 _clock = time.monotonic
 _wall = time.time         # cookie ages: wall time, which counts the time the Mac slept
 T = TypeVar("T")
@@ -272,6 +275,10 @@ def _focus(pane: str) -> str:
     return json.dumps({"type": "focus", "pane": pane})
 
 
+def _note(message: str) -> str:
+    return json.dumps({"type": "note", "message": message})
+
+
 async def broadcast(app: web.Application, text: str) -> None:
     """Queue text for every page without waiting on any; a page whose queue is full is dropped."""
     for conn in list(app[CTX].clients):
@@ -328,6 +335,20 @@ def root_pane(board: Board | None, session) -> str | None:
     for g in board.groups:
         if g.kind == "tmux" and g.key == session and g.rows:
             return g.rows[0].pane  # build_board puts the root first
+    return None
+
+
+def outside_target(board: Board | None, key) -> tuple[int, str] | None:
+    """(pid, cwd) of an outside row in the current board, by its key."""
+    if board is None or not isinstance(key, str):
+        return None
+    m = OUTSIDE_KEY_RE.fullmatch(key)
+    if m is None:
+        return None
+    for g in board.groups:
+        for r in g.rows:
+            if g.kind == "outside" and r.role == "outside" and r.key == key:
+                return int(m.group(1)), r.cwd
     return None
 
 
@@ -434,6 +455,25 @@ async def page_resume(app: web.Application, conn: Conn, session_id) -> None:
     conn.post(_focus(pane))
 
 
+async def page_jump(app: web.Application, conn: Conn, key) -> None:
+    target = outside_target(app[CTX].board, key)
+    if target is None:
+        conn.post(_error("not an outside conversation"))
+        return
+    try:
+        note = await asyncio.to_thread(app[CTX].jump_fn, *target)
+    except JumpError as e:
+        log.info("jump pid=%s: %s", target[0], e)
+        conn.post(_error(str(e)))
+        return
+    except Exception as e:  # noqa: BLE001
+        log.warning("jump failed pid=%s: %s", target[0], type(e).__name__)
+        conn.post(_error("jump failed"))
+        return
+    log.info("jump pid=%s", target[0])
+    conn.post(_note(note))
+
+
 async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
     try:
         msg = json.loads(raw)
@@ -448,6 +488,8 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         conn.resize(msg.get("cols"), msg.get("rows"))
     elif kind == "resume":
         await page_resume(app, conn, msg.get("session_id"))
+    elif kind == "jump":
+        await page_jump(app, conn, msg.get("key"))
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -578,11 +620,13 @@ def _profile_cmds() -> dict[str, str]:
 
 
 def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_seconds: float = 2.0,
-             claude_cmds: Callable[[], dict[str, str]] = _profile_cmds) -> web.Application:
-    """claude_cmds maps profile name to its claude command; resume uses it (tests pass a fake)."""
+             claude_cmds: Callable[[], dict[str, str]] = _profile_cmds,
+             jump_fn: Callable[[int, str], str] = jump) -> web.Application:
+    """claude_cmds maps profile name to its claude command; resume uses it. jump_fn brings an outside row's
+    terminal forward. Tests pass fakes for both."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
-                               claude_cmds=claude_cmds, seen=Seen(), board=None, last_json=None,
+                               claude_cmds=claude_cmds, jump_fn=jump_fn, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,
                                resume_lock=asyncio.Lock(), cookie_until=0.0)
     app.router.add_get("/healthz", healthz)

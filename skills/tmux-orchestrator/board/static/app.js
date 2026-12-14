@@ -3,7 +3,6 @@
   const BASE_TITLE = "Conversation board";
   const pageTitle = (badge) => (badge > 0 ? `(${badge}) ${BASE_TITLE}` : BASE_TITLE);
   const BACKOFF = [1, 2, 4, 8];  // seconds; then every 8
-  const OUTSIDE_MSG = "Runs outside tmux: open its own terminal tab.";
 
   const $ = (id) => document.getElementById(id);
   // Every board value reaches the page through textContent, never as markup.
@@ -96,6 +95,8 @@
         render();
       } else if (msg.type === "focus") {
         openPane(msg.pane);
+      } else if (msg.type === "note") {
+        setStatus(String(msg.message || ""), false);
       } else if (msg.type === "error") {
         setStatus(String(msg.message || "error"), true);
       }
@@ -126,11 +127,13 @@
     term.focus();
   }
 
+  // An outside row lives in its own app: the server brings that app forward.
   function openRow(r) {
     if (r.openable && r.pane) {
       openPane(r.pane);
-    } else {
-      setStatus(OUTSIDE_MSG, false);
+    } else if (r.role === "outside") {
+      setStatus("Opening its own terminal…", false);
+      sendJson({ type: "jump", key: r.key });
     }
   }
 
