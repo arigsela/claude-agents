@@ -4,7 +4,8 @@
 set -euo pipefail
 
 ORCH_PANE="${ORCH_PANE:-${TMUX_PANE:-}}"
-AGENT_CMD="${AGENT_CMD:-claude}"   # overridable so the script can be tested without starting Claude
+AGENT_CMD="${AGENT_CMD:-}"       # replaces the profile's command, so the script can be tested without starting Claude
+AGENT_MODEL="${AGENT_MODEL:-}"   # replaces the default model for agents; spawn --model beats both
 TAB=$'\t'
 
 die() { echo "agents.sh: $*" >&2; exit 1; }
@@ -73,11 +74,49 @@ default_prompt() {
   printf '%s' "Read HANDOVER.md in this directory and follow it. Report to $who at every checkpoint: first load SendMessage with ToolSearch (query select:SendMessage) and send the report. If SendMessage is unavailable or fails, print the checkpoint block and wait at your prompt; the orchestrator reads your pane. Start every checkpoint with one status word: DONE, NEEDS_YES followed by the exact command, NEEDS_CONTEXT followed by the question, or BLOCKED followed by the reason. Never answer permission prompts on the user's behalf."
 }
 
-# launch_cmd <prompt> <agent-name>
+# Sets PROFILE_CMD and PROFILE_MODEL: the command and model an agent starts with when nothing else says.
+# The orchestrator usually runs the most capable model; its agents default to opus. An orchestrator started
+# from another profile ($CLAUDE_CONFIG_DIR) passes that profile on, so its agents run on the same account:
+# with the profile's claude_cmd from the board's profiles.json, and its agent_model when the entry has one.
+profile_defaults() {
+  local dir="${CLAUDE_CONFIG_DIR:-}" pf="${BOARD_STATE_DIR:-$HOME/.claude/board}/profiles.json" home cmd model
+  PROFILE_CMD=claude; PROFILE_MODEL=opus
+  dir="${dir%/}"
+  if [ -z "$dir" ] || [ "$dir" = "$HOME/.claude" ]; then return 0; fi
+  PROFILE_CMD="env CLAUDE_CONFIG_DIR=$(printf '%q' "$dir") claude"   # a profile the file does not list
+  [ -f "$pf" ] || return 0
+  while IFS="$TAB" read -r home cmd model; do
+    case "$home" in "~/"*) home="$HOME/${home#\~/}" ;; esac
+    [ "${home%/}" = "$dir" ] || continue
+    [ "$cmd" = "-" ] || PROFILE_CMD=$(printf '%q' "$cmd")
+    [ "$model" = "-" ] || PROFILE_MODEL="$model"
+    return 0
+  done < <(jq -r '.[]? | [.home // "-", .claude_cmd // "-", .agent_model // "-"] | @tsv' "$pf" 2>/dev/null || true)
+}
+
+check_model() {
+  case "$1" in ""|-*|*[!A-Za-z0-9._:\[\]-]*) die "not a model name: '$1'. Use an alias such as opus, sonnet or fable." ;; esac
+}
+
+model_flag() { [ -z "$1" ] || printf ' --model %q' "$1"; }
+
+# launch_cmd <prompt> <agent-name> <claude command> <model, or empty for the profile's own default>
 # -n names the Claude session <tmux session>-<agent>: hooks pass it on as session_title, so the
 # Harness dial shows it instead of the folder name, which several agents can share.
 launch_cmd() {  # a single command, so the shell execs it and tmux reports Claude as the pane's command
-  printf '%s -n %s %s' "$AGENT_CMD" "$(printf '%q' "$ORCH_SESSION-$2")" "$(printf '%q' "$1")"
+  printf '%s%s -n %s %s' "$3" "$(model_flag "$4")" "$(printf '%q' "$ORCH_SESSION-$2")" "$(printf '%q' "$1")"
+}
+
+# resume_cmd <claude command> <model or empty>: the agent's last conversation in that folder
+resume_cmd() { printf '%s%s --continue' "$1" "$(model_flag "$2")"; }
+
+# The command and model a pane was spawned with; a pane from before spawn recorded them gets the profile's
+# command and no --model, as it was started.
+pane_launch() {  # <pane_id>: sets PANE_CMD and PANE_MODEL
+  PANE_CMD="$AGENT_CMD"
+  [ -n "$PANE_CMD" ] || PANE_CMD=$(tmux show -pv -t "$1" @cmd 2>/dev/null || true)
+  if [ -z "$PANE_CMD" ]; then profile_defaults; PANE_CMD="$PROFILE_CMD"; fi
+  PANE_MODEL=$(tmux show -pv -t "$1" @model 2>/dev/null || true)
 }
 
 cmd_layout() {
@@ -113,36 +152,44 @@ cmd_init() {
 }
 
 cmd_spawn() {
-  local name="" dir="" tab=0 prompt="" id
+  local name="" dir="" tab=0 prompt="" model="" id cmd launch
   while [ $# -gt 0 ]; do
     case "$1" in
       --tab) tab=1; shift ;;
       --prompt) prompt="$2"; shift 2 ;;
+      --model) [ $# -ge 2 ] || die "--model needs a name, such as opus or sonnet"; model="$2"; shift 2 ;;
       *) if [ -z "$name" ]; then name="$1"; elif [ -z "$dir" ]; then dir="$1"; else die "unexpected argument: $1"; fi; shift ;;
     esac
   done
-  [ -n "$name" ] && [ -n "$dir" ] || die "usage: spawn <name> <dir> [--tab] [--prompt TEXT]"
+  [ -n "$name" ] && [ -n "$dir" ] || die "usage: spawn <name> <dir> [--tab] [--model NAME] [--prompt TEXT]"
+  profile_defaults
+  cmd="${AGENT_CMD:-$PROFILE_CMD}"
+  [ -n "$model" ] || model="${AGENT_MODEL:-$PROFILE_MODEL}"
+  check_model "$model"
   dir="${dir/#\~/$HOME}"
   [ -d "$dir" ] || die "no such directory: $dir"
   if agent_rows | awk -F'\t' -v n="$name" '$2 == n {f=1} END {exit !f}'; then die "an agent named '$name' already exists. Use restart, or pick another name."; fi
   [ -n "$prompt" ] || prompt=$(default_prompt "$(orch_name)")
   # the state hook records @from=orchestrator only when a prompt starts with this prefix
   case "$prompt" in "Orchestrator: "*) ;; *) prompt="Orchestrator: $prompt" ;; esac
+  launch=$(launch_cmd "$prompt" "$name" "$cmd" "$model")
   if [ "$tab" = 1 ]; then
-    id=$(tmux new-window -d -t "$ORCH_SESSION:" -n "$name" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt" "$name")")
+    id=$(tmux new-window -d -t "$ORCH_SESSION:" -n "$name" -c "$dir" -P -F '#{pane_id}' "$launch")
     tmux set -w -t "$id" remain-on-exit on
     tmux set -w -t "$id" pane-border-status top
     tmux set -w -t "$id" pane-border-format "$BORDER_FMT"
   else
     tmux set -w -t "$ORCH_WIN" remain-on-exit on
-    id=$(tmux split-window -d -h -t "$ORCH_PANE" -c "$dir" -P -F '#{pane_id}' "$(launch_cmd "$prompt" "$name")") ||
+    id=$(tmux split-window -d -h -t "$ORCH_PANE" -c "$dir" -P -F '#{pane_id}' "$launch") ||
       die "no room for another pane. Use --tab, or make the terminal bigger."
   fi
   tmux set -p -t "$id" @agent "$name"
   tmux set -p -t "$id" @prompt "$prompt"
   tmux set -p -t "$id" @dir "$dir"
+  tmux set -p -t "$id" @model "$model"   # restart reads these two back
+  tmux set -p -t "$id" @cmd "$cmd"
   [ "$tab" = 1 ] || cmd_layout >/dev/null
-  echo "spawned $name as $id in $dir"
+  echo "spawned $name as $id in $dir, model $model"
   echo "A folder Claude has not seen before opens on a trust prompt that only the user may answer. Check with: bash agents.sh status"
 }
 
@@ -166,12 +213,13 @@ cmd_gather() {  # pull agent panes from other windows into the orchestrator's wi
 }
 
 cmd_list() {
-  local id name win cmd dead path detail
-  printf '%-22s %-5s %-14s %-11s %-24s %s\n' NAME PANE WINDOW STATE DETAIL DIR
+  local id name win cmd dead path detail model
+  printf '%-22s %-5s %-14s %-11s %-8s %-24s %s\n' NAME PANE WINDOW STATE MODEL DETAIL DIR
   while IFS="$TAB" read -r id name win cmd dead path; do
     # hook detail: who sent the current request and since when
     detail=$(tmux display -p -t "$id" '#{?@state,#{@state}#{?#{==:#{@state},working}, for #{@from},} since #{@since},no hooks}')
-    printf '%-22s %-5s %-14s %-11s %-24s %s\n' "$name" "$id" "$win" "$(pane_state "$id")" "$detail" "${path/#$HOME/~}"
+    model=$(tmux display -p -t "$id" '#{?@model,#{@model},-}')   # "-": started before spawn recorded it, or by hand
+    printf '%-22s %-5s %-14s %-11s %-8s %-24s %s\n' "$name" "$id" "$win" "$(pane_state "$id")" "$model" "$detail" "${path/#$HOME/~}"
   done < <(agent_rows)
 }
 
@@ -203,21 +251,19 @@ cmd_send() {
 }
 
 cmd_restart() {
-  local name="${1:?usage: restart <name> [--fresh]}" fresh="${2:-}" id st prompt dir
+  local name="${1:?usage: restart <name> [--fresh]}" fresh="${2:-}" id st prompt dir run
   id=$(pane_of "$name"); st=$(pane_state "$id")
   dir=$(tmux show -pv -t "$id" @dir 2>/dev/null || true)
   [ -n "$dir" ] || dir=$(tmux display -p -t "$id" '#{pane_current_path}')
   prompt=$(tmux show -pv -t "$id" @prompt 2>/dev/null || true)
   [ -n "$prompt" ] || prompt=$(default_prompt "$(orch_name)")
   case "$st" in shell|dead) clear_hook_state "$id" ;; esac
+  pane_launch "$id"
+  if [ "$fresh" = "--fresh" ]; then run=$(launch_cmd "$prompt" "$name" "$PANE_CMD" "$PANE_MODEL")
+  else run=$(resume_cmd "$PANE_CMD" "$PANE_MODEL"); fi
   case "$st" in
-    shell)
-      if [ "$fresh" = "--fresh" ]; then tmux send-keys -t "$id" -l -- "$(launch_cmd "$prompt" "$name")"
-      else tmux send-keys -t "$id" -l -- "$AGENT_CMD --continue"; fi
-      tmux send-keys -t "$id" Enter ;;
-    dead)
-      if [ "$fresh" = "--fresh" ]; then tmux respawn-pane -t "$id" -c "$dir" "$(launch_cmd "$prompt" "$name")"
-      else tmux respawn-pane -t "$id" -c "$dir" "$AGENT_CMD --continue"; fi ;;
+    shell) tmux send-keys -t "$id" -l -- "$run"; tmux send-keys -t "$id" Enter ;;
+    dead) tmux respawn-pane -t "$id" -c "$dir" "$run" ;;
     *) die "$name is still running Claude ($st). Stop it first: bash agents.sh stop $name" ;;
   esac
   echo "restarted $name in $id ($([ "$fresh" = "--fresh" ] && echo 'new conversation from its launch prompt' || echo 'claude --continue'))"
@@ -294,6 +340,8 @@ cmd_doctor() {
   orch_path=$(tmux display -p -t "$ORCH_PANE" '#{pane_current_path}')
   dup=$(agent_rows | awk -F'\t' -v p="$orch_path" '$6 == p && $4 !~ /^-?(zsh|bash|sh|fish)$/ {print $2 " (" $1 ")"}')
   [ -z "$dup" ] || echo "WARN: another Claude runs in the orchestrator's directory: $dup. Two orchestrators will contradict each other; ask the user which one owns coordination."
+  profile_defaults
+  echo "agents start with: ${AGENT_CMD:-$PROFILE_CMD} --model ${AGENT_MODEL:-$PROFILE_MODEL}   (spawn --model NAME picks another)"
   cmd_list
 }
 
@@ -302,9 +350,10 @@ usage() {
 bash agents.sh <command>   (inside the orchestrator's tmux pane; from outside set ORCH_PANE=%<id>)
 
   init [orch-name]              label the orchestrator pane, record its SendMessage name, lay out panes
-  spawn <name> <dir> [--tab] [--prompt TEXT]
-                                start a Claude agent as a pane (or tab); default prompt follows HANDOVER.md
-  list | status                 every agent: name, pane, window, state (working/idle/permission/trust/question/shell/dead)
+  spawn <name> <dir> [--tab] [--model NAME] [--prompt TEXT]
+                                start a Claude agent as a pane (or tab); default prompt follows HANDOVER.md.
+                                Model: --model, else $AGENT_MODEL, else the profile's agent_model, else opus
+  list | status                 every agent: name, pane, window, state (working/idle/permission/trust/question/shell/dead), model
   peek <name> [lines]           last lines of an agent's screen (default 40)
   send <name> [--force] <message>
                                 type a one-line message into an idle or working agent and submit it;
@@ -312,7 +361,7 @@ bash agents.sh <command>   (inside the orchestrator's tmux pane; from outside se
   watch [--timeout S] [--interval S]
                                 block until an agent changes to idle/permission/trust/question/shell/dead (run in background)
   focus <name>                  move the user's keyboard to that pane (for prompts only the user may answer)
-  restart <name> [--fresh]      relaunch Claude in a stopped pane (claude --continue, or the launch prompt)
+  restart <name> [--fresh]      relaunch Claude in a stopped pane (claude --continue, or the launch prompt), same model
   stop <name>|--all [--force]   send /exit (skips agents at prompts; skips working agents without --force)
   kill <name>                   close a stopped agent's pane
   name <pane_id> <name>         label an existing pane

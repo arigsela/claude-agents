@@ -36,13 +36,13 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 | Command | Does |
 |---|---|
 | `init <orch-name>` | Record your SendMessage name, label your pane, lay out the window |
-| `spawn <name> <dir> [--tab] [--prompt TEXT]` | Start an agent in a pane on the right, or in its own tab with `--tab` |
-| `status` (or `list`) | Every agent's name, pane, window, state and directory |
+| `spawn <name> <dir> [--tab] [--model NAME] [--prompt TEXT]` | Start an agent in a pane on the right, or in its own tab with `--tab`, on the model you pick |
+| `status` (or `list`) | Every agent's name, pane, window, state, model and directory |
 | `peek <name> [lines]` | The last lines of an agent's screen (default 40) |
 | `send <name> [--force] <message>` | Type one line into the agent's prompt and submit it. Refuses if the input line already has text, unless `--force` |
 | `watch [--timeout S]` | Block until any agent goes idle, hits a prompt, or closes. Run it in the background |
 | `focus <name>` | Move the user's keyboard to that pane, for prompts only they may answer |
-| `restart <name> [--fresh]` | Relaunch Claude in a dead pane with `claude --continue`, or a new conversation with `--fresh` |
+| `restart <name> [--fresh]` | Relaunch Claude in a dead pane with `claude --continue`, or a new conversation with `--fresh`. Keeps the agent's model |
 | `stop <name>` or `stop --all [--force]` | Send `/exit`. Skips agents at prompts; skips working agents unless `--force` |
 | `kill <name>` | Close a stopped agent's pane |
 | `name <pane_id> <name>` | Label a pane that was started by hand |
@@ -84,6 +84,13 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
   - report to your recorded name,
   - otherwise print its checkpoint block and wait at its prompt,
   - start every checkpoint with a status word: `DONE`, `NEEDS_YES <exact command>`, `NEEDS_CONTEXT <question>` or `BLOCKED <reason>`.
+- **Pick each agent's model.** You usually run on the most capable model, to plan and to judge reports. An agent rarely needs it, and it uses the user's limit faster. `spawn` never passes your own model on:
+  - no `--model`: the agent runs on `opus`. Use this for most work: several files, debugging, anything that takes judgment.
+  - `--model sonnet`: a simple or mechanical task, such as a rename, a config or version bump, or a plan whose steps already hold the code to write.
+  - `--model fable`: only when the user asks for it for that agent.
+  - A profile can set another default (`agent_model` in the board's `profiles.json`); `agents.sh doctor` prints the command and model agents start with. `--model` still wins.
+  - Say which model each agent runs on when you tell the user you started it. If an agent on `sonnet` gets stuck or returns weak work, stop it and `spawn` it again with `--model opus`; do not push it through with more messages.
+- **An agent runs on your account.** An orchestrator started from another Claude profile (`CLAUDE_CONFIG_DIR`) starts its agents with that profile's command, so they use the same login.
 - **`spawn` starts every prompt with `Orchestrator: `** (added once, for the default and for `--prompt`), so the hook records `@from=orchestrator` and the board knows the agent waits on you.
 - **`--prompt` replaces the whole default.** Keep its SendMessage, fallback and status-word sentences in any prompt you write.
 - **Write each `HANDOVER.md` from [handover-template.md](handover-template.md).** An agent that runs a plan gets it through implement-task: the plan's header names that skill, so its stops and Submit gate load with the plan.

@@ -222,6 +222,25 @@ borders stay grey.
 4. Trust and permission prompts in agent panes are yours. The orchestrator tells you which pane;
    click it, or ask the orchestrator to `focus` it.
 
+### Agent models
+
+An orchestrator plans and judges reports, so it usually runs on your most capable model. Its
+agents rarely need that, and `spawn` never passes the orchestrator's model on:
+
+| Agent started with | Runs on |
+|---|---|
+| `spawn <name> <dir>` | `opus`, or the profile's `agent_model` |
+| `spawn <name> <dir> --model sonnet` | `sonnet`: the orchestrator picks it for simple, mechanical tasks |
+| `spawn <name> <dir> --model fable` | `fable`: only when you ask for it |
+
+- `AGENT_MODEL=<name>` in the orchestrator's environment replaces the default for every spawn.
+- `agents.sh status` has a MODEL column, and `agents.sh doctor` prints the command and model
+  agents start with. `restart` keeps an agent's model.
+- An orchestrator started from another Claude profile (`CLAUDE_CONFIG_DIR`) starts its agents
+  with that profile's `claude_cmd` from `~/.claude/board/profiles.json`, so they use the same
+  login. Give that entry `"agent_model": "sonnet"` to make its agents default to Sonnet.
+- Agents that were running before this change show `-` and keep the model they started with.
+
 ### tmux keys
 
 - The prefix is Ctrl-b. Press Ctrl-b, let go, then press the next key.
@@ -394,11 +413,13 @@ is always there. `home` may start with `~/`; `claude_cmd` is a full path.
 
 ```json
 [
-  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client" }
+  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client",
+    "agent_model": "sonnet" }
 ]
 ```
 
-A missing or invalid file leaves only `claude`, and the board logs one line.
+A missing or invalid file leaves only `claude`, and the board logs one line. `agent_model` is
+optional and only `agents.sh` reads it: see "Agent models" above.
 
 Limits:
 
