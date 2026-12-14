@@ -292,6 +292,12 @@ Selecting text in either terminal copies it: drag over it, and it is on the clip
 let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's
 `set-clipboard` at `external` or `on`.
 
+Cmd+click a file path in either terminal to read that file, formatted, in its own window: Markdown
+with headings, tables and task lists; `.tsv` and `.csv` as a table; `.txt` as plain text. A path
+that wraps over several lines is found from any of its lines. The window loads the file again
+when it changes. The board shows only those file types, only under your home folder, and no
+dot-folder other than `.claude`, `.github` and `.superpowers`.
+
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 

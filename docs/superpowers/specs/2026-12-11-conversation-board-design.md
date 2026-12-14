@@ -472,3 +472,23 @@ That is a real shell, so the panel is a second terminal, not a command box. The 
   now resets only when its socket opens, which is when a new tmux client attaches. This, more than the wheel
   scaling above, is the likely cause of the first scroll report.
 
+## Document viewer (Ari, 2026-12-14)
+
+Ari wanted to read the plans and reports a conversation names without leaving the board. He chose a separate
+window over a panel in the board (it shrinks the terminal) and over handing the file to a Mac app (the formatting
+then depends on that app).
+
+- **Click.** Cmd+click in either terminal. The page keeps that click from the terminal and sends the cell
+  (`doc-at`). The server finds the pane under it (`list-panes`), reads that pane's screen (`capture-pane`) and
+  takes the word under the click. Programs wrap a long path themselves, so the word is also tried joined with up
+  to three lines after it and before it; the first candidate that is a file the board may show wins. A relative
+  path starts at the pane's folder.
+- **Which files.** Under the home folder after links are followed; `.md`, `.markdown`, `.txt`, `.tsv`, `.csv`;
+  at most 2 MB; no dot-folder except `.claude`, `.github` and `.superpowers`. A refusal never repeats the path.
+- **Page.** `GET /doc?path=` on the page host with the cookie. The server renders it (markdown-it-py, raw HTML
+  off, so a file's HTML shows as text). Images are not fetched; a link to another file goes back through `/doc`;
+  a web link opens its own window. The page has its own Content-Security-Policy: the board's script and style,
+  nothing else. `GET /api/doc/stat` gives a value that changes with the file, which the open window polls every
+  2 s to load it again.
+- **Not built:** syntax colours in code, a table of contents, editing.
+

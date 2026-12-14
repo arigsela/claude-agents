@@ -83,6 +83,29 @@
   }
   wheelToTmux(term, sendBytes);
 
+  // Cmd+click on a file path opens that document, formatted, in its own window. The click is kept from the
+  // terminal, and the server reads the path out of the pane: a long path is wrapped over several lines there.
+  function docClicks(t, host, send) {
+    host.addEventListener("mousedown", (e) => {
+      if (!e.metaKey || e.button !== 0) return;
+      const screen = host.querySelector(".xterm-screen");
+      if (!screen) return;
+      const box = screen.getBoundingClientRect();
+      const col = Math.floor((e.clientX - box.left) / (box.width / t.cols));
+      const row = Math.floor((e.clientY - box.top) / (box.height / t.rows));
+      if (!(col >= 0 && col < t.cols && row >= 0 && row < t.rows)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      send({ type: "doc-at", col: col, row: row });
+    }, true);
+  }
+  // true if the window opened. Only the server's own /doc address is ever opened.
+  function openDoc(url) {
+    if (typeof url !== "string" || !url.startsWith("/doc?path=")) return true;
+    return !!window.open(url, "_blank", "popup,width=940,height=1000");
+  }
+  docClicks(term, $("term"), sendJson);
+
   // Select to copy. tmux, and Claude through it, copy a selection by sending the terminal OSC 52. xterm.js ignores
   // that unless told otherwise, so the highlight vanished and nothing was copied. Only setting the clipboard is
   // honoured: a request to read it ("?") is never answered.
@@ -178,6 +201,10 @@
         $("new-dialog").close();
       } else if (msg.type === "new-error") {
         newFailed(String(msg.message || "Could not start it"));
+      } else if (msg.type === "doc") {
+        if (!openDoc(msg.url)) setStatus("Chrome blocked the document window: allow pop-ups for the board", true);
+      } else if (msg.type === "doc-none") {
+        setStatus("No document under that click", false);
       } else if (msg.type === "note") {
         setStatus(String(msg.message || ""), false);
       } else if (msg.type === "error") {
@@ -322,6 +349,10 @@
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       if (msg.type === "tabs") {
         renderShellTabs(Array.isArray(msg.tabs) ? msg.tabs : []);
+      } else if (msg.type === "doc") {
+        if (!openDoc(msg.url)) shellNote("Chrome blocked the document window: allow pop-ups for the board", true);
+      } else if (msg.type === "doc-none") {
+        shellNote("No document under that click", false);
       } else if (msg.type === "shell-ended") {
         shellEnded = true;
         renderShellTabs([]);
@@ -368,6 +399,7 @@
   shellTerm.onBinary((d) => shellBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
   wheelToTmux(shellTerm, shellBytes);
   clipboardFromTmux(shellTerm);
+  docClicks(shellTerm, $("shell-term"), shellSend);
 
   function toggleShell(want) {
     shellOpen = typeof want === "boolean" ? want : !shellOpen;

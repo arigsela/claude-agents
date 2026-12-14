@@ -16,7 +16,7 @@ from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
-from . import shell
+from . import docs, shell
 from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_kind, load_or_create_token, origin_ok,
                    page_host, token_matches)
 from .checkpoint import WordCache
@@ -110,6 +110,8 @@ SECURITY_HEADERS = {
 
 async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
     for k, v in SECURITY_HEADERS.items():
+        if k == "Content-Security-Policy" and response.headers.get(k) == DOC_CSP:
+            continue  # a document page brings a stricter policy, which also has frame-ancestors 'none'
         response.headers[k] = v
 
 
@@ -158,6 +160,58 @@ def _static_root(name: str):
     async def handler(request: web.Request) -> web.StreamResponse:
         return _file(name)
     return handler
+
+
+# A document page: the board's own script and style, nothing from anywhere else, no inline code.
+DOC_CSP = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; "
+           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+DOC_HEADERS = {**NO_STORE, "Content-Security-Policy": DOC_CSP}
+
+
+def _doc_path(request: web.Request) -> Path:
+    """The file a document request names, checked. Raises DocError."""
+    raw = request.query.get("path", "")
+    if not raw.startswith("/") or "\x00" in raw or len(raw) > 4096:
+        raise docs.DocError("No such file")
+    return docs.allowed(raw, request.app[CTX].home)
+
+
+async def doc_page(request: web.Request) -> web.Response:
+    """A document a conversation named, formatted. The page host and cookie only (guard)."""
+    home = request.app[CTX].home
+    try:
+        path = _doc_path(request)
+        text = await asyncio.to_thread(docs.page, path, home)
+    except docs.DocError as e:
+        return web.Response(status=404, text=docs.problem_page(str(e)), content_type="text/html",
+                            headers=DOC_HEADERS)
+    except OSError:
+        return web.Response(status=404, text=docs.problem_page("No such file"), content_type="text/html",
+                            headers=DOC_HEADERS)
+    return web.Response(text=text, content_type="text/html", headers=DOC_HEADERS)
+
+
+async def api_doc_stat(request: web.Request) -> web.Response:
+    """What an open document page polls: a value that changes when the file does."""
+    try:
+        return web.json_response({"stamp": docs.stamp(_doc_path(request))}, headers=NO_STORE)
+    except (docs.DocError, OSError):
+        return web.json_response({"stamp": None}, status=404, headers=NO_STORE)
+
+
+async def doc_at(app: web.Application, conn: "Conn", col, row) -> None:
+    """Cmd+click in a terminal: tell the page which document is named there, if one is."""
+    path = None
+    if conn.term is not None and conn.term.alive:
+        try:
+            path = await docs.at(conn.term.tty, col, row, app[CTX].home)
+        except OSError:
+            path = None
+    if path is None:
+        conn.post(json.dumps({"type": "doc-none"}))
+        return
+    log.info("doc opened kind=%s", path.suffix.lower())
+    conn.post(json.dumps({"type": "doc", "url": docs.doc_url(path)}))
 
 
 async def static_file(request: web.Request) -> web.StreamResponse:
@@ -568,6 +622,8 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         await page_new_form(app, conn)
     elif kind == "new":
         await page_new(app, conn, msg)
+    elif kind == "doc-at":
+        await doc_at(app, conn, msg.get("col"), msg.get("row"))
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -635,6 +691,9 @@ async def on_shell_message(app: web.Application, conn: Conn, raw: str, state: Si
     kind = msg.get("type")
     if kind == "resize":
         conn.resize(msg.get("cols"), msg.get("rows"))
+        return
+    if kind == "doc-at":
+        await doc_at(app, conn, msg.get("col"), msg.get("row"))
         return
     try:
         if kind == "start":  # also restarts it after the last shell exited
@@ -817,6 +876,8 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app.router.add_get("/", index)
     app.router.add_get("/api/board", api_board)
     app.router.add_get("/api/cookie", api_cookie)
+    app.router.add_get("/doc", doc_page)
+    app.router.add_get("/api/doc/stat", api_doc_stat)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ws/shell", shell_ws_handler)
     app.router.add_post("/api/open", api_open)

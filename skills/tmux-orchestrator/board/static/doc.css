@@ -1,0 +1,49 @@
+/* A document a conversation named, formatted for reading. Colours match the board. */
+:root {
+  --bg: #111827;
+  --panel: #1f2937;
+  --line: #374151;
+  --text: #e5e7eb;
+  --dim: #9ca3af;
+  --blue: #60a5fa;
+  --code: #0b1220;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); color: var(--text); }
+body { margin: 0; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+header { position: sticky; top: 0; z-index: 2; display: flex; align-items: baseline; gap: 14px; padding: 7px 18px;
+  font-size: 12px; color: var(--dim); background: var(--panel); border-bottom: 1px solid var(--line);
+  white-space: nowrap; overflow: hidden; }
+#name { color: var(--text); font-weight: 600; font-size: 13px; }
+#where { overflow: hidden; text-overflow: ellipsis; }
+#when { margin-left: auto; }
+#when.gone { color: #f97316; }
+main { max-width: 900px; margin: 0 auto; padding: 18px 28px 80px; }
+main.table { max-width: none; }
+h1, h2, h3, h4 { line-height: 1.25; margin: 1.6em 0 0.5em; scroll-margin-top: 44px; }
+h1 { font-size: 1.75em; margin-top: 0.6em; }
+h2 { font-size: 1.35em; padding-bottom: 0.25em; border-bottom: 1px solid var(--line); }
+h3 { font-size: 1.12em; }
+h4 { font-size: 1em; color: var(--dim); }
+p, ul, ol, pre, table, blockquote { margin: 0 0 0.9em; }
+ul, ol { padding-left: 1.5em; }
+li { margin: 0.15em 0; }
+li > p { margin: 0 0 0.3em; }
+li.task { list-style: none; margin-left: -1.3em; }
+.box { font-size: 1.05em; margin-right: 2px; }
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { font: 0.88em/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0.08em 0.35em; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
+  overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre code { background: none; border: 0; padding: 0; font-size: 1em; }
+main.text > pre { white-space: pre-wrap; word-break: break-word; }
+pre.front { color: var(--dim); font-size: 12px; }
+blockquote { margin-left: 0; padding: 2px 14px; border-left: 3px solid var(--line); color: var(--dim); }
+hr { border: 0; border-top: 1px solid var(--line); margin: 1.6em 0; }
+table { border-collapse: collapse; font-size: 13.5px; display: block; overflow-x: auto; max-width: 100%; }
+th, td { border: 1px solid var(--line); padding: 4px 9px; text-align: left; vertical-align: top; }
+th { background: var(--panel); }
+tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.025); }
+.img, .note { color: var(--dim); font-style: italic; }

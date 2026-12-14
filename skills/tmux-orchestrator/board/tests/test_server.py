@@ -1107,3 +1107,83 @@ async def until_msg(ws, kind, pred, timeout=3.0):
             if pred(m):
                 return m
     return await asyncio.wait_for(go(), timeout)
+
+
+# ---- Documents: /doc, /api/doc/stat and Cmd+click --------------------------------------------------
+
+def doc_home(tmp_path):
+    home = tmp_path / "home"
+    (home / "notes").mkdir(parents=True)
+    (home / "notes" / "report.md").write_text("# Report\n\n<script>x</script>\n")
+    (home / "notes" / "keys.json").write_text("{}")
+    return home
+
+
+async def test_doc_page_shows_a_document_to_the_page_only(make_client, tmp_path):
+    home = doc_home(tmp_path)
+    c = await make_client(home=home)
+    path = str(home / "notes" / "report.md")
+    assert (await c.get("/doc", params={"path": path}, headers=page(c))).status == 401   # no cookie
+    assert (await c.get("/doc", params={"path": path}, headers=BEARER)).status == 200    # board.sh's own login
+    r = await c.get("/doc", params={"path": path}, headers=cookie(c))
+    body = await r.text()
+    assert r.status == 200 and r.content_type == "text/html"
+    assert '<h1 id="report">Report</h1>' in body and "<script>x" not in body and "&lt;script&gt;" in body
+    assert r.headers["Cache-Control"] == "no-store"
+    csp = r.headers["Content-Security-Policy"]
+    assert csp.startswith("default-src 'none'") and "frame-ancestors 'none'" in csp and "unsafe" not in csp
+    assert r.headers["X-Frame-Options"] == "DENY" and r.headers["X-Content-Type-Options"] == "nosniff"
+    for bad in (str(home / "notes" / "keys.json"), str(home / "notes" / "none.md"), "/etc/hosts", "notes/report.md",
+                str(tmp_path / "outside.md"), "", path + "\x00"):
+        r = await c.get("/doc", params={"path": bad}, headers=cookie(c))
+        text = await r.text()
+        assert r.status == 404 and "Report" not in text and (not bad or bad not in text), bad
+        assert r.headers["Content-Security-Policy"].startswith("default-src 'none'")
+
+
+async def test_doc_stat_changes_with_the_file(make_client, tmp_path):
+    home = doc_home(tmp_path)
+    c = await make_client(home=home)
+    path = home / "notes" / "report.md"
+    assert (await c.get("/api/doc/stat", params={"path": str(path)}, headers=page(c))).status == 401
+    first = await (await c.get("/api/doc/stat", params={"path": str(path)}, headers=cookie(c))).json()
+    path.write_text("# Report, longer now\n")
+    second = await (await c.get("/api/doc/stat", params={"path": str(path)}, headers=cookie(c))).json()
+    assert first["stamp"] and second["stamp"] and first != second
+    r = await c.get("/api/doc/stat", params={"path": str(home / "notes" / "keys.json")}, headers=cookie(c))
+    assert r.status == 404 and await r.json() == {"stamp": None}
+
+
+async def test_cmd_click_finds_the_wrapped_path_in_the_pane_under_it(live, make_client, source, tmp_path):
+    home = doc_home(tmp_path)
+    report = home / "notes" / "report.md"
+    t = live.t
+    c = await make_client(home=home, poll_seconds=3600)
+    ws = await connect(c)
+    await ws.send_json({"type": "doc-at", "col": 3, "row": 0})        # nothing is open yet
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.send_json({"type": "resize", "cols": 100, "rows": 30})
+    await ws.send_json({"type": "open", "pane": live.pane})
+    await next_msg(ws, "board")
+    other = t.run("split-window", "-h", "-d", "-P", "-F", "#{pane_id}", "-t", live.pane, "cat").strip()
+    t.run("send-keys", "-t", other, "-l", f"see {report} now")        # the right pane is too narrow for the path
+    lines = await until(lambda: (lambda ls: ls if any(x.rstrip().endswith("report.md now") for x in ls) else None)(
+        t.run("capture-pane", "-p", "-t", other).split("\n")))
+    start = next(i for i, x in enumerate(lines) if x.startswith("see "))
+    end = next(i for i, x in enumerate(lines) if x.rstrip().endswith("report.md now"))
+    assert end > start                                                 # it did wrap
+    left, top = (int(x) for x in t.run("display", "-p", "-t", other, "#{pane_left} #{pane_top}").split())
+    want = {"type": "doc", "url": "/doc?path=" + str(report.resolve())}
+    for row, col in ((start, 6), (end, 1)):                            # the first line of the path, and its last
+        await ws.send_json({"type": "doc-at", "col": left + col, "row": top + row})
+        assert await next_msg(ws, "doc") == want
+    await ws.send_json({"type": "doc-at", "col": left, "row": top + start})   # the word "see"
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.send_json({"type": "doc-at", "col": 2, "row": top + start})      # the other pane, which shows no path
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    for bad in ({"col": "6", "row": 1}, {"col": -1, "row": 1}, {"col": True, "row": 1}, {"col": 10 ** 6, "row": 1},
+                {}):
+        await ws.send_json({"type": "doc-at", **bad})
+        assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.close()
+
