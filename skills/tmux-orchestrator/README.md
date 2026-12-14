@@ -28,6 +28,7 @@ waiting at its prompt.
 | File | Purpose |
 |---|---|
 | `SKILL.md` | What Claude follows when it acts as the orchestrator |
+| `handover-template.md` | The shape of each agent's `HANDOVER.md` |
 | `scripts/agents.sh` | `spawn`, `status`, `peek`, `send`, `watch`, `restart`, `stop` and the rest. Run `bash scripts/agents.sh help` |
 | `scripts/agent-state-hook.sh` | Claude Code hook that records each session's state on its tmux pane, for the borders and status bar |
 | `scripts/tmux-claude.sh` | The `tmux-claude` shell function that starts the orchestrator inside tmux |
