@@ -217,7 +217,7 @@
       el("span", c.needs ? "c-needs" : null, `${c.needs || 0} need you`),
       el("span", null, `${c.working || 0} working`),
       el("span", c.done ? "c-done" : null, `${c.done || 0} done`),
-      el("span", c.prs ? "c-prs" : null, `${c.prs || 0} PRs ready`));
+      el("span", c.prs ? "c-prs" : null, `${c.prs || 0} ${c.prs === 1 ? "PR" : "PRs"} ready`));
     $("auto-order").hidden = !(board.order || []).length;
   }
 
