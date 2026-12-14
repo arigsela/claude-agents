@@ -156,6 +156,7 @@
     ws.onopen = () => {
       attempt = 0;
       setStatus("");
+      term.reset();  // a new socket is a new tmux client, which sends every mode again
       sendResize();
       if (lastPane) sendJson({ type: "open", pane: lastPane });
     };
@@ -202,7 +203,9 @@
   function openPane(pane) {
     if (!pane) return;
     lastPane = pane;
-    term.reset();
+    // No term.reset() here. The server moves the same tmux client to the new pane, and tmux sends the mouse,
+    // paste and screen modes once, when a client attaches. A reset dropped them: after a switch the wheel and a
+    // drag no longer reached the conversation, and the page selected text across both panes itself.
     setStatus("");
     sendJson({ type: "open", pane: pane });
     render();

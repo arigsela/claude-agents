@@ -465,4 +465,10 @@ That is a real shell, so the panel is a second terminal, not a command box. The 
 - **Select to copy** (Ari, 2026-12-14). A drag-selection vanished and nothing was copied: tmux copies by sending the
   terminal OSC 52, which xterm.js ignores by default. The page now handles OSC 52 for both terminals and writes the
   text to the clipboard. It honours only a set; a request to read the clipboard (`?`) is never answered.
+- **No terminal reset on a switch** (Ari, 2026-12-14). After opening a second conversation, a drag selected text
+  across both panes without copying it, and the wheel did not scroll. The page called `term.reset()` on every
+  open, but the server moves the same tmux client with `switch-client`, and tmux sends the mouse, paste and
+  screen modes only when a client attaches. The reset dropped them, so the page handled the mouse itself. The page
+  now resets only when its socket opens, which is when a new tmux client attaches. This, more than the wheel
+  scaling above, is the likely cause of the first scroll report.
 
