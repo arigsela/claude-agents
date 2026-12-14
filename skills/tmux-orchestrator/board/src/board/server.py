@@ -23,6 +23,8 @@ from .collect import collect
 from .config import DEFAULT_PORT, profiles, state_dir
 from .ended import tmux_safe_name
 from .jump import JumpError, jump
+from .launch import (LaunchError, clean_name, clean_prompt, folder_choices, new_orchestrator,
+                     resolve_folder)
 from .model import Board, Row, Seen, to_json
 from .order import clean_keys, load_order, save_order
 from .prs import PrLinkCache, PrStatusCache
@@ -459,6 +461,54 @@ async def page_resume(app: web.Application, conn: Conn, session_id) -> None:
     conn.post(_focus(pane))
 
 
+def _new_error(message: str) -> str:
+    return json.dumps({"type": "new-error", "message": message})  # shown in the page's New form
+
+
+async def page_new_form(app: web.Application, conn: Conn) -> None:
+    """What the New form offers: folders (the board's own, then ~/git) and the profile names."""
+    ctx = app[CTX]
+    b = ctx.board
+    recent = [r.cwd for g in b.groups for r in g.rows] + [e.cwd for e in b.ended] if b else []
+    folders = await asyncio.to_thread(folder_choices, ctx.home, recent)
+    conn.post(json.dumps({"type": "new-form", "folders": folders, "profiles": list(ctx.claude_cmds())}))
+
+
+async def page_new(app: web.Application, conn: Conn, msg: dict) -> None:
+    """Start a new orchestrator and open it. A name that is already an openable row is opened instead."""
+    ctx = app[CTX]
+    profile = msg.get("profile") or "claude"
+    try:
+        name = clean_name(msg.get("name"))
+        cwd = resolve_folder(msg.get("folder"), ctx.home)
+        prompt = clean_prompt(msg.get("prompt"))
+        claude_cmd = ctx.claude_cmds().get(profile) if isinstance(profile, str) else None
+        if not claude_cmd:
+            raise LaunchError("Unknown profile")
+    except LaunchError as e:
+        conn.post(_new_error(str(e)))
+        return
+    try:
+        async with ctx.resume_lock:
+            started = await asyncio.to_thread(new_orchestrator, name, cwd, claude_cmd, prompt)
+            pane = await asyncio.to_thread(root_pane_of, name)
+    except Exception as e:  # noqa: BLE001
+        log.warning("new failed session=%s: %s", name, type(e).__name__)
+        conn.post(_new_error("Could not start it: tmux refused"))
+        return
+    if pane is None:
+        conn.post(_new_error("Could not start it: the session has no pane"))
+        return
+    if started:
+        log.info("new session=%s pane=%s profile=%s", name, pane, profile)
+        await _wait_openable(app, pane)
+    elif openable_row(ctx.board, pane) is None:  # a tmux session the board does not list: not ours to open
+        conn.post(_new_error(f"A tmux session named {name} already exists"))
+        return
+    conn.post(json.dumps({"type": "new-done", "started": started}))
+    conn.post(_focus(pane))
+
+
 async def page_jump(app: web.Application, conn: Conn, key) -> None:
     target = outside_target(app[CTX].board, key)
     if target is None:
@@ -512,6 +562,10 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         await page_jump(app, conn, msg.get("key"))
     elif kind == "order":
         await page_order(app, conn, msg.get("keys"))
+    elif kind == "new-form":
+        await page_new_form(app, conn)
+    elif kind == "new":
+        await page_new(app, conn, msg)
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -658,13 +712,15 @@ def _profile_cmds() -> dict[str, str]:
 def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_seconds: float = 2.0,
              claude_cmds: Callable[[], dict[str, str]] = _profile_cmds,
              jump_fn: Callable[[int, str], str] = jump, order_path: Path | None = None,
-             pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS) -> web.Application:
-    """claude_cmds maps profile name to its claude command; resume uses it. jump_fn brings an outside row's
+             pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS,
+             home: Path | None = None) -> web.Application:
+    """claude_cmds maps profile name to its claude command; resume and New use it. jump_fn brings an outside row's
     terminal forward. order_path keeps the dragged group order. pr_refresh looks up PR states in the background.
-    Tests pass fakes for each."""
+    home is where New looks for ~/ and ~/git. Tests pass fakes for each."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
                                claude_cmds=claude_cmds, jump_fn=jump_fn, order_path=order_path,
+                               home=home or Path.home(),
                                order=load_order(order_path) if order_path else [], pr_refresh=pr_refresh,
                                pr_seconds=pr_seconds, pr_task=None, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,

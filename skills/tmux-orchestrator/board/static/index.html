@@ -20,6 +20,7 @@
     <header id="side-head">
       <span id="side-title">Conversations</span>
       <button id="auto-order" type="button" title="Back to the order the sessions started in" hidden>Reset order</button>
+      <button id="new-orch" type="button" title="Start a new orchestrator">New</button>
       <button id="next-waiting" type="button" title="Ctrl+Alt+J">Next waiting</button>
       <button id="collapse" type="button" title="Collapse the sidebar" aria-label="Collapse the sidebar">&#x27E8;</button>
     </header>
@@ -34,6 +35,32 @@
     <div id="term"></div>
   </main>
 </div>
+<dialog id="new-dialog">
+  <form id="new-form">
+    <h2>New orchestrator</h2>
+    <label>Name
+      <input id="new-name" required maxlength="64" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]*" autocomplete="off"
+             spellcheck="false" placeholder="ifs-665" title="Letters, digits, - and _">
+    </label>
+    <label>Folder
+      <input id="new-folder" list="new-folders" required maxlength="1024" autocomplete="off" spellcheck="false"
+             placeholder="~/git/repo, or a folder name under ~/git">
+    </label>
+    <datalist id="new-folders"></datalist>
+    <label id="new-profile-row">Profile
+      <select id="new-profile"></select>
+    </label>
+    <label>First message (optional)
+      <textarea id="new-prompt" rows="4" maxlength="4000" spellcheck="false"
+                placeholder="Use tmux-orchestrator to spin up agents for…"></textarea>
+    </label>
+    <div id="new-error" role="alert"></div>
+    <div id="new-actions">
+      <button id="new-cancel" type="button">Cancel</button>
+      <button id="new-start" type="submit">Start</button>
+    </div>
+  </form>
+</dialog>
 <script src="/static/vendor/xterm/xterm.js"></script>
 <script src="/static/vendor/xterm/addon-fit.js"></script>
 <script src="/static/app.js"></script>

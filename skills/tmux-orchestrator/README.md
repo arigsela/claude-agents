@@ -271,6 +271,12 @@ none. Yellow: checks running. Red: a check failed. Click it to open the PR. The 
 with its active account, at most every 2 minutes per PR. Only PRs it reads as open show:
 merged, closed and draft PRs show nothing, and so do PRs that account cannot read.
 
+New starts an orchestrator without a terminal: give it a name (the tmux session name), a folder
+(a path, or a folder name under `~/git`; the list offers the folders of the board's conversations
+and those under `~/git`), a profile when you have more than one, and an optional first message.
+It does what `tmux-claude` does, then opens the new conversation. A name that is already on the
+board opens that conversation instead of starting anything.
+
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
@@ -305,6 +311,10 @@ to change the port.
 
 Security model:
 
+- New starts Claude in a folder the page names. That adds no power: the page already gives a
+  terminal. The server still checks every field: the name matches `[A-Za-z0-9_-]`, the folder
+  exists, the profile is one from `profiles.json`, and every word of the command is quoted, so a
+  first message cannot run as shell. A first message cannot start with `-`.
 - The server's only outside calls are `gh pr view`, for PR links found in transcripts that match
   `https://github.com/<owner>/<repo>/pull/<number>`. Only the PR's number, repository, state and
   check result reach the page, never its title.

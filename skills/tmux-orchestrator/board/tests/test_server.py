@@ -982,3 +982,67 @@ async def test_pr_loop_runs_the_refresh(make_client):
     c = await make_client(pr_refresh=lambda: calls.append(1) or 0, pr_seconds=0.05)
     await until(lambda: len(calls) >= 2)
     assert c.app[CTX].pr_task is not None
+
+
+# ---- New: start an orchestrator from the page ---------------------------------------------------
+
+async def test_ws_new_starts_an_orchestrator_and_focuses_it(fake_claude, make_client, source, tmp_path):
+    t = fake_claude.t
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    c = await make_client(poll_seconds=3600, claude_cmds=lambda: {"claude": "true", "client": fake_claude.cmd},
+                          home=home)
+    ws = await connect(c)
+    await ws.send_json({"type": "new", "name": "orch-new", "folder": "repo", "profile": "client",
+                        "prompt": "Use tmux-orchestrator; $(touch pwned)"})
+    await until(fake_claude.ran.exists)
+    assert fake_claude.ran.read_text().splitlines() == ["-n", "orch-new", "Use tmux-orchestrator; $(touch pwned)"]
+    pane = t.run("display", "-p", "-t", "=orch-new:", "#{pane_id}").strip()
+    assert t.run("display", "-p", "-t", pane, "#{pane_start_path}|#{@tmux_claude}").strip() \
+        == f"{home / 'git' / 'repo'}|1"
+    with pytest.raises(asyncio.TimeoutError):
+        await next_msg(ws, "new-done", timeout=0.5)  # not in the board yet: an open would be refused
+    source.board = Board(groups=[Group("orch-new", "tmux", [mkrow(pane, "orch-new")])], ended=[])
+    assert await next_msg(ws, "new-done") == {"type": "new-done", "started": True}
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+
+    fake_claude.ran.unlink()
+    await ws.send_json({"type": "new", "name": "orch-new", "folder": "repo"})  # same name: opens it, starts nothing
+    assert await next_msg(ws, "new-done") == {"type": "new-done", "started": False}
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+    assert not fake_claude.ran.exists()
+    assert not list(Path(t.tmpdir).rglob("pwned")) and not list(tmp_path.rglob("pwned"))
+    await ws.close()
+
+
+async def test_ws_new_refuses_bad_input_and_foreign_sessions(fake_claude, make_client, source, tmp_path, monkeypatch):
+    monkeypatch.setattr(servermod, "RESUME_WAIT", 0.2)
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    c = await make_client(claude_cmds=lambda: {"claude": fake_claude.cmd}, home=home)
+    ws = await connect(c)
+    ok = {"type": "new", "name": "orch-x", "folder": "repo"}
+    for change, text in (({"name": "bad name"}, "Name:"), ({"name": None}, "Name:"), ({"folder": "nope"}, "No such"),
+                         ({"folder": ""}, "Folder needed"), ({"prompt": "-p x"}, "can't start with -"),
+                         ({"profile": "other"}, "Unknown profile"), ({"profile": ["x"]}, "Unknown profile"),
+                         ({"name": "t"}, "already exists")):  # "t": the fixture's own session, not on the board
+        await ws.send_json({**ok, **change})
+        m = await next_msg(ws, "new-error")
+        assert text in m["message"], (change, m)
+    assert not fake_claude.ran.exists()
+    assert fake_claude.t.run("list-sessions", "-F", "#{session_name}").split() == ["t"]
+    await ws.close()
+
+
+async def test_ws_new_form_lists_folders_and_profiles(make_client, source, tmp_path):
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    live = tmp_path / "live"
+    live.mkdir()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow("%1", "orch-a", cwd=str(live))])], ended=[])
+    c = await make_client(claude_cmds=lambda: {"claude": "claude", "client": "/x/claude-client"}, home=home)
+    ws = await connect(c)
+    await ws.send_json({"type": "new-form"})
+    assert await next_msg(ws, "new-form") == {"type": "new-form", "folders": [str(live), "~/git/repo"],
+                                              "profiles": ["claude", "client"]}
+    await ws.close()

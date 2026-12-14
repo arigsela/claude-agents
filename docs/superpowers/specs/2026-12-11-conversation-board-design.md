@@ -420,3 +420,18 @@ Ari asked for all three and left the design to the builder. The calls:
   `seven_day` and a gateway `spend_limit` (code.claude.com/docs/en/statusline, checked 2026-12-14), with no per-model
   window, so the bar says the figures cover all models.
 
+## New: start an orchestrator from the board (Ari, 2026-12-14)
+
+Ari asked whether the board could spin up new orchestrators, and said yes to a New button with four fields: name,
+folder, profile and an optional first message.
+
+- The page sends `new` over the WebSocket; the server validates every field again and runs what `tmux-claude` runs:
+  `tmux new-session -d -s <name> -c <folder> -n claude "<claude> -n <name> [message]; exec $SHELL -l"`, then sets
+  `@tmux_claude 1`. It shares the Resume lock, waits for the row to be openable, and sends `focus`.
+- A name that is already an openable row is opened, as `tmux-claude` reattaches. A tmux session of that name the
+  board does not list is refused.
+- `new-form` returns the folders to offer (the board's conversations first, then `~/git`) and the profile names.
+  Errors come back as `new-error` and show in the form, which stays open.
+- A first message starting with `-` is refused instead of passed after `--`: nobody has checked that Claude's
+  command line accepts `--`, and a wrong guess would break every start with a message.
+

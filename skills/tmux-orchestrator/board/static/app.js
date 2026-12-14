@@ -108,6 +108,12 @@
         render();
       } else if (msg.type === "focus") {
         openPane(msg.pane);
+      } else if (msg.type === "new-form") {
+        fillNewForm(msg);
+      } else if (msg.type === "new-done") {
+        $("new-dialog").close();
+      } else if (msg.type === "new-error") {
+        newFailed(String(msg.message || "Could not start it"));
       } else if (msg.type === "note") {
         setStatus(String(msg.message || ""), false);
       } else if (msg.type === "error") {
@@ -156,6 +162,54 @@
     if (r) openRow(r);
   }
   $("next-waiting").addEventListener("click", openNextWaiting);
+
+  // --- New: start an orchestrator. The server checks every field again and starts the tmux session. ---
+  function fillNewForm(msg) {
+    const list = $("new-folders");
+    list.replaceChildren();
+    for (const f of Array.isArray(msg.folders) ? msg.folders : []) {
+      const o = document.createElement("option");
+      o.value = String(f);
+      list.appendChild(o);
+    }
+    const sel = $("new-profile"), keep = sel.value || localStorage.getItem("board.newProfile") || "";
+    const names = (Array.isArray(msg.profiles) ? msg.profiles : []).map(String);
+    sel.replaceChildren();
+    for (const p of names) {
+      const o = el("option", null, p === "claude" ? "Claude" : p);
+      o.value = p;
+      sel.appendChild(o);
+    }
+    if (names.includes(keep)) sel.value = keep;
+    $("new-profile-row").hidden = names.length < 2;
+  }
+  function newFailed(text) {
+    $("new-error").textContent = text;
+    $("new-start").disabled = false;
+  }
+  $("new-orch").addEventListener("click", () => {
+    $("new-error").textContent = "";
+    $("new-start").disabled = false;
+    $("new-name").value = "";
+    $("new-prompt").value = "";
+    sendJson({ type: "new-form" });
+    $("new-dialog").showModal();
+    $("new-name").focus();
+  });
+  $("new-cancel").addEventListener("click", () => $("new-dialog").close());
+  $("new-dialog").addEventListener("close", () => term.focus());
+  $("new-prompt").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("new-form").requestSubmit();
+  });
+  $("new-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return newFailed("Not connected to the board");
+    $("new-error").textContent = "";
+    $("new-start").disabled = true;
+    localStorage.setItem("board.newProfile", $("new-profile").value);
+    sendJson({ type: "new", name: $("new-name").value, folder: $("new-folder").value,
+      profile: $("new-profile").value || "claude", prompt: $("new-prompt").value });
+  });
 
   function resume(sessionId) {
     sendJson({ type: "resume", session_id: sessionId });
