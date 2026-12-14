@@ -11,10 +11,15 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<header id="topbar">
+  <span id="usage"></span>
+  <span id="counts"></span>
+</header>
 <div id="app">
   <aside id="sidebar">
     <header id="side-head">
       <span id="side-title">Conversations</span>
+      <button id="auto-order" type="button" title="Sort the groups by urgency again" hidden>Auto</button>
       <button id="next-waiting" type="button" title="Ctrl+Alt+J">Next waiting</button>
       <button id="collapse" type="button" title="Collapse the sidebar" aria-label="Collapse the sidebar">&#x27E8;</button>
     </header>

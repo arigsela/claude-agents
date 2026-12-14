@@ -9,8 +9,10 @@ from .checkpoint import WordCache, find_transcript
 from .config import profiles
 from .ended import ended_today
 from .model import Board, build_board, live_title, state_requests
+from .prs import PrLinkCache, PrStatusCache, row_prs
 from .sessions import read_live_sessions
 from .tmuxdata import list_panes, pane_states
+from .usage import UsageStore
 
 log = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -24,7 +26,8 @@ def _safe(source: str, fn: Callable[[], T], default: T) -> T:
         return default
 
 
-def collect(home: Path, now: datetime, words: WordCache) -> Board:
+def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | None = None,
+            prstatus: PrStatusCache | None = None, usage: UsageStore | None = None) -> Board:
     profs = profiles(home)
     homes = {p.name: p.home for p in profs}
     cmds = {p.name: p.claude_cmd for p in profs}
@@ -39,14 +42,32 @@ def collect(home: Path, now: datetime, words: WordCache) -> Board:
     )
     states = _safe("pane_states", lambda: pane_states(state_requests(live, panes, ended)), {})
 
+    paths = _safe("transcripts", lambda: {
+        s.session_id: find_transcript(homes[s.profile], s.session_id) for s in live if s.profile in homes}, {})
+
     def read_words() -> dict[str, str]:
         out = {}
-        for s in live:
-            path = find_transcript(homes[s.profile], s.session_id) if s.profile in homes else None
+        for sid, path in paths.items():
             word = words.get(path) if path else None
             if word:
-                out[s.session_id] = word
+                out[sid] = word
+        return out
+
+    def read_prs() -> dict[str, list[dict]]:
+        prstatus.begin_round()
+        out = {}
+        for sid, path in paths.items():
+            rows = row_prs(prlinks.links(path), prstatus.get) if path else []
+            if rows:
+                out[sid] = rows
         return out
 
     word_map = _safe("words", read_words, {})
-    return build_board(live, panes, states, word_map, ended, cmds)
+    pr_map = _safe("prs", read_prs, {}) if prlinks and prstatus else {}
+    board = build_board(live, panes, states, word_map, ended, cmds, prs=pr_map)
+    if usage is not None:
+        ts = int(now.timestamp())
+        if live_or_none is not None:
+            _safe("usage", lambda: usage.update(live, ts), None)
+        board.usage = _safe("usage", lambda: usage.snapshot(ts), {})
+    return board

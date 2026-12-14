@@ -29,6 +29,9 @@
   let attempt = 0;
   let lastPane = null;
   let resizeTimer = null;
+  let dragged = null;        // the group element being dragged; renders wait until it drops
+  let pendingRender = false;
+  const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
   // --- terminal ---
   const term = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: 5000,
@@ -168,6 +171,93 @@
   }
 
   // --- rendering ---
+  // Ready PRs (open, not a draft) when there are any, else the ones gh could not read, in grey.
+  function prChip(all) {
+    const prs = all.filter((p) => PR_URL.test(p.url));
+    const ready = prs.filter((p) => p.state === "ready");
+    const shown = ready.length ? ready : prs;
+    if (!shown.length) return null;
+    let cls = "pr-unknown";
+    if (ready.length) {
+      const checks = ready.map((p) => p.checks);
+      cls = checks.includes("fail") ? "pr-fail" : checks.includes("pending") ? "pr-pending" : "pr-ready";
+    }
+    const chip = el("span", `chip pr ${cls}`, shown.length === 1 ? `PR #${shown[0].number}` : `${shown.length} PRs`);
+    chip.title = shown.map((p) => `${p.repo}#${p.number}: ` +
+      (p.state === "ready" ? `ready, checks ${p.checks || "none"}` : "state unknown to gh")).join("\n") +
+      "\nClick to open" + (shown.length > 1 ? " the first" : "");
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.open(shown[0].url, "_blank", "noopener");
+    });
+    return chip;
+  }
+
+  const when = (epoch) => new Date(epoch * 1000).toLocaleString([],
+    { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+
+  function renderTop() {
+    const usage = board.usage || {};
+    const u = $("usage");
+    u.replaceChildren();
+    for (const prof of Object.keys(usage).sort()) {
+      const item = el("span", "u-item");
+      item.appendChild(el("span", "u-prof", prof === "claude" ? "Claude" : prof));
+      for (const [name, label, long] of [["five_hour", "5h", "5-hour"], ["seven_day", "week", "Weekly"]]) {
+        const w = usage[prof][name];
+        if (!w) continue;
+        const s = el("span", w.used >= 95 ? "u-high" : w.used >= 80 ? "u-warn" : null, `${label} ${w.used}%`);
+        s.title = `${long} limit resets ${when(w.resets_at)} (seen ${when(w.seen)})`;
+        item.appendChild(s);
+      }
+      u.appendChild(item);
+    }
+    if (!u.childElementCount) {
+      const s = el("span", null, "Plan usage: no data yet");
+      s.title = "It comes from Claude Code's status line, through the claude-console handler";
+      u.appendChild(s);
+    }
+    const c = board.counts || {};
+    const counts = $("counts");
+    counts.replaceChildren(
+      el("span", c.needs ? "c-needs" : null, `${c.needs || 0} need you`),
+      el("span", null, `${c.working || 0} working`),
+      el("span", c.done ? "c-done" : null, `${c.done || 0} done`),
+      el("span", c.prs ? "c-prs" : null, `${c.prs || 0} PRs ready`));
+    $("auto-order").hidden = !(board.order || []).length;
+  }
+
+  // --- drag a group up or down; the server keeps the order ---
+  function groupKeys() {
+    return Array.from($("groups").children, (c) => c.dataset.key);
+  }
+  function addDrag(wrap) {
+    wrap.draggable = true;
+    wrap.addEventListener("dragstart", (e) => {
+      dragged = wrap;
+      wrap.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", wrap.dataset.key);
+    });
+    wrap.addEventListener("dragover", (e) => {
+      if (!dragged || dragged === wrap) return;
+      e.preventDefault();
+      const box = wrap.getBoundingClientRect();
+      const after = e.clientY > box.top + box.height / 2;
+      $("groups").insertBefore(dragged, after ? wrap.nextSibling : wrap);
+    });
+    wrap.addEventListener("drop", (e) => e.preventDefault());
+    wrap.addEventListener("dragend", () => {
+      const before = (board.groups || []).map((g) => g.key);
+      const after = groupKeys();
+      wrap.classList.remove("dragging");
+      dragged = null;
+      if (after.join("\n") !== before.join("\n")) sendJson({ type: "order", keys: after });
+      if (pendingRender) render();
+    });
+  }
+  $("auto-order").addEventListener("click", () => sendJson({ type: "order", keys: [] }));
+
   function rowEl(r) {
     const d = el("div", `row s-${r.state}${r.unseen ? " unseen" : ""}${r.role === "agent" ? " agent" : ""}${r.pane && r.pane === lastPane ? " selected" : ""}`);
     d.title = r.title || r.name || "";
@@ -180,6 +270,8 @@
     if (r.since) body.appendChild(el("span", "since", r.since));
     if (r.word) body.appendChild(el("span", "chip word", r.word));
     if (r.profile && r.profile !== "claude") body.appendChild(el("span", "chip profile", r.profile));
+    const chip = prChip(r.prs || []);
+    if (chip) body.appendChild(chip);
     d.appendChild(body);
     if (r.resume_button && r.session_id) {
       const b = el("button", null, "Resume");
@@ -213,11 +305,21 @@
   }
 
   function render() {
+    if (dragged) {
+      pendingRender = true;
+      return;
+    }
+    pendingRender = false;
+    renderTop();
     const groups = $("groups");
     groups.replaceChildren();
     for (const g of board.groups || []) {
-      groups.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
-      for (const r of g.rows) groups.appendChild(rowEl(r));
+      const wrap = el("div", "group");
+      wrap.dataset.key = g.key;
+      wrap.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
+      for (const r of g.rows) wrap.appendChild(rowEl(r));
+      addDrag(wrap);
+      groups.appendChild(wrap);
     }
     const ended = $("ended");
     ended.replaceChildren();

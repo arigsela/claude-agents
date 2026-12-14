@@ -320,12 +320,37 @@ def test_to_json_has_no_text_fields():
     panes, lv = _two()
     b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [ended("e", "t")], CMDS)
     j = to_json(b, Seen())
-    assert set(j) == {"groups", "ended", "badge"}
+    assert set(j) == {"groups", "ended", "badge", "usage", "counts", "order"}
     rj = j["groups"][0]["rows"][0]
     assert set(rj) == ROW_KEYS
     assert rj["state"] == "done" and rj["unseen"] is True  # idle, and its last reply starts DONE
     assert j["ended"][0]["session_id"] == "e"
     json.dumps(j)
+
+
+def test_prs_reach_live_rows_only():
+    panes, lv = _two()
+    pr = {"url": "https://github.com/a/b/pull/1", "repo": "a/b", "number": 1, "state": "ready", "checks": "pass"}
+    lv.append(live(9, "s9", "solo", None, None))
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {}, [], CMDS, prs={"s2": [pr], "s9": [pr, pr]})
+    assert row_by_name(b, "orch-a").prs == [] and row_by_name(b, "agent1").prs == [pr]
+    assert row_by_name(b, "solo").prs == [pr, pr]
+
+
+def test_to_json_counts_usage_and_order():
+    panes = [pane(f"%{i}", f"g{i}", since=f"08:0{i}") for i in (1, 2, 3, 4)]
+    lv = [live(i, f"s{i}", f"n{i}", f"%{i}", f"g{i}") for i in (1, 2, 3, 4)]
+    ready = {"url": "https://github.com/a/b/pull/1", "repo": "a/b", "number": 1, "state": "ready", "checks": None}
+    unknown = dict(ready, state="unknown")
+    b = build_board(lv, panes, {"%1": "permission", "%2": "idle", "%3": "working", "%4": "idle"},
+                    {"s2": "NEEDS_YES", "s4": "DONE"}, [], CMDS, prs={"s3": [ready, unknown], "s4": [ready]})
+    b.usage = {"claude": {"seven_day": {"used": 42, "resets_at": 9, "seen": 1}}}
+    j = to_json(b, Seen())
+    assert j["counts"] == {"needs": 2, "working": 1, "done": 1, "prs": 2}
+    assert j["usage"] == b.usage and j["order"] == []
+    assert [g["key"] for g in j["groups"]] == ["g1", "g2", "g4", "g3"]
+    j = to_json(b, Seen(), order=["g3", "g1"])
+    assert [g["key"] for g in j["groups"]] == ["g2", "g4", "g3", "g1"] and j["order"] == ["g3", "g1"]
 
 
 def test_row_keys_guard_forces_deliberate_edit():

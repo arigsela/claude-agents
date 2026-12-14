@@ -253,6 +253,21 @@ Red and orange rows always count in the Dock badge. Green and blue ones count un
 Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
 before that rule reads as green.
 
+The top bar shows plan usage per profile: the weekly figure, and the 5-hour one when Claude Code
+reports it. Hover a figure for its reset time. It comes from the JSON Claude Code sends its status
+line, which the claude-console handler saves under `/tmp/claude-console/sessions`; without that
+handler the bar says "no data yet". On the right: how many conversations need you, are working
+or are done, and how many PRs are ready.
+
+A conversation that opened a PR gets a label for it while the PR is open and not a draft
+(Claude Code records each PR it opens in the transcript). Green: checks passed or there are
+none. Yellow: checks running. Red: a check failed. Click it to open the PR. The board asks `gh`
+with its active account, at most every 2 minutes per PR. A PR that account cannot read shows
+grey, and closed, merged and draft PRs show nothing.
+
+Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
+groups appear at the top, and Auto goes back to sorting by urgency.
+
 First run: this starts the server if it is not running and opens the window.
 
 ```bash
@@ -283,6 +298,12 @@ bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
 to change the port.
 
 Security model:
+
+- The server's only outside calls are `gh pr view`, for PR links found in transcripts that match
+  `https://github.com/<owner>/<repo>/pull/<number>`. Only the PR's number, repository, state and
+  check result reach the page, never its title.
+- Plan usage reads only `session_id` and `rate_limits` from the status-line files, and only when
+  their folder belongs to you.
 
 - The server listens on loopback only, on both `127.0.0.1` and `[::1]`, because Chrome tries
   `[::1]` first for `board.localhost`. If another process already holds the port on either
@@ -344,6 +365,10 @@ Limits:
 - The window size follows the client used last. If Ghostty is attached to the same session as
   the board, its view resizes when the board's does.
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.
+- PR states come from the active `gh` account. A PR in a repository that account cannot read
+  shows grey until `gh` is switched to one that can.
+- While a manual order is set, needs-you groups no longer move to the top. Their colour, the
+  badge and Next waiting still find them.
 
 When the board is running, `tmux-claude` opens new sessions in it and leaves its terminal alone.
 `tmux-claude --attach` keeps the old behaviour and attaches that terminal.

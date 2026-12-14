@@ -300,7 +300,8 @@ A browser terminal is a shell for anyone who can reach it.
   the server's own. There is no CORS.
 - **What the page can send:** only pane ids (`^%\d+$`), session names, and session ids taken from the server's current
   lists, plus terminal input and resize events. It never sends a command line, a path or a tmux command.
-- **No outside requests:** the server and page make none. xterm.js is vendored.
+- **No outside requests:** the page makes none, and xterm.js is vendored. Since 2026-12-14 the server's only
+  outside calls are `gh pr view`, for the PR labels (see "Top bar, PR labels and manual order").
 
 ### Privacy
 
@@ -387,3 +388,21 @@ A browser terminal is a shell for anyone who can reach it.
 - New orchestrators appear without configuration.
 - It was tried against the live sessions, and the existing hooks still work.
 - `skills/tmux-orchestrator/README.md` says how to open the board.
+
+## Top bar, PR labels and manual order (Ari, 2026-12-14)
+
+Ari asked for all three and left the design to the builder. The calls:
+
+- **Top bar.** Plan usage per profile (weekly, and 5-hour when reported), read from the JSON Claude Code pipes to its
+  status line, which the claude-console handler saves under `/tmp/claude-console/sessions`. The board maps each file's
+  `session_id` to a profile, keeps the last value per profile in `~/.claude/board/usage.json`, and drops a window once
+  its reset time passes. Next to it: needs-you (red and orange), working, done and ready-PR counts. Cost is left out:
+  Claude Code writes its `cost-state` record only now and then, so a total would undercount.
+- **PR labels.** A conversation's PRs come from the `pr-link` records in its transcript, read incrementally. A slower
+  loop asks `gh pr view` for their state, at most every 2 minutes per open PR and never again once closed or merged.
+  A row shows open, non-draft PRs, coloured by their checks; a PR the active `gh` account cannot read shows grey.
+  Clicking the label opens the PR.
+- **Manual order.** Whole groups (an orchestrator with its agents, or the outside group) are dragged by their heading.
+  The order is kept server-side in `~/.claude/board/order.json`. Groups not in it come first, in urgency order. Auto
+  clears it. Rows inside a group keep sorting by state.
+

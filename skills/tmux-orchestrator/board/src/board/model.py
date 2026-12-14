@@ -1,10 +1,11 @@
 """Pure model: states, the orchestrator tree, order, badge and JSON. No I/O."""
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
 
 from .ended import Ended, agent_command, orchestrator_command, tmux_safe_name
+from .order import apply_order
 from .sessions import LiveSession
 from .tmuxdata import Pane
 
@@ -73,12 +74,13 @@ class Row:
     resume_command: str | None
     resume_button: bool
     session_id: str | None
+    prs: list[dict] = field(default_factory=list)  # PRs it opened, from prs.row_prs: URL, repo, number, states
 
 
-# Fixed on purpose: names, states, times and words only. Adding a Row field must be a deliberate edit here.
+# Fixed on purpose: names, states, times, words and PR numbers only. Adding a Row field must be a deliberate edit here.
 ROW_KEYS = frozenset({
     "key", "name", "title", "cwd", "profile", "role", "state", "since", "word",
-    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "unseen",
+    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "prs", "unseen",
 })
 
 
@@ -93,6 +95,7 @@ class Group:
 class Board:
     groups: list[Group]
     ended: list[Ended]
+    usage: dict = field(default_factory=dict)  # usage.UsageStore.snapshot(): plan usage per profile
 
 
 def live_title(s: LiveSession) -> str:
@@ -175,7 +178,9 @@ def build_board(
     words: dict[str, str],
     ended: list[Ended],
     claude_cmds: dict[str, str],
+    prs: dict[str, list[dict]] | None = None,
 ) -> Board:
+    prs = prs or {}
     by_id = {p.pane_id: p for p in panes}
     live_by_pane = {s.pane_id: s for s in live if s.pane_id in by_id}
     outside_live = [s for s in live if s.pane_id not in by_id]
@@ -213,7 +218,7 @@ def build_board(
             state = with_word(board_state(ps, p.from_, role), word)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
                       p.since, word, p.pane_id, sess, True,
-                      None, False, s.session_id if s else None)
+                      None, False, s.session_id if s else None, list(prs.get(s.session_id, [])) if s else [])
             if not s and state is State.ENDED:  # a pane at a prompt runs Claude: nothing to resume
                 e = _match_ended(unused, title, sess, role)
                 if e:
@@ -234,7 +239,7 @@ def build_board(
             state = with_word(outside_state(s.status), word)
             orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", state,
                              _hhmm(s.status_updated_ms), word, None, None, False,
-                             None, False, s.session_id))
+                             None, False, s.session_id, list(prs.get(s.session_id, []))))
         orows.sort(key=lambda r: (*_row_key(r), r.name))
         groups.append(Group("outside", "outside", orows))
 
@@ -271,15 +276,29 @@ def badge(board: Board, seen: Seen) -> int:
     return n
 
 
-def to_json(board: Board, seen: Seen) -> dict:
+def counts(board: Board) -> dict:
+    rows = [r for g in board.groups for r in g.rows]
+    return {
+        "needs": sum(r.state in (State.NEEDS_YOU, State.ASKS_YOU) for r in rows),
+        "working": sum(r.state is State.WORKING for r in rows),
+        "done": sum(r.state is State.DONE for r in rows),
+        "prs": sum(p.get("state") == "ready" for r in rows for p in r.prs),
+    }
+
+
+def to_json(board: Board, seen: Seen, order: list[str] | None = None) -> dict:
     def row(r: Row) -> dict:
         d = asdict(r)
         d["state"] = r.state.value
         d["unseen"] = seen.unseen(r)
         return d
 
+    groups = apply_order(board.groups, order) if order else board.groups
     return {
-        "groups": [{"key": g.key, "kind": g.kind, "rows": [row(r) for r in g.rows]} for g in board.groups],
+        "groups": [{"key": g.key, "kind": g.kind, "rows": [row(r) for r in g.rows]} for g in groups],
         "ended": [asdict(e) for e in board.ended],
         "badge": badge(board, seen),
+        "usage": board.usage,
+        "counts": counts(board),
+        "order": list(order or []),
     }
