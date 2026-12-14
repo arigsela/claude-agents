@@ -65,6 +65,24 @@ def test_orchestrator_waiting_word(tmp_path):
     assert "WAITING" in STATUS_WORDS
 
 
+def test_last_reply_says_whether_it_ends_with_a_question(tmp_path):
+    from board.checkpoint import WordCache, last_reply
+
+    def reply(*texts):
+        return last_reply(write(tmp_path / "q.jsonl", [rec("user", "go"), *(rec("assistant", t) for t in texts)]))
+    assert reply("Two agents are on it.\n\nShould I push the branch?") == (None, True)
+    assert reply("Is it done? Yes.\n\nWAITING on agent1") == (None, False)     # only the last line counts
+    assert reply("NEEDS_YES\n**Should I deploy?**  \n\n") == ("NEEDS_YES", True)  # markdown and blank lines aside
+    assert reply('He asked "why?"') == (None, True)
+    assert reply("An earlier question?", "All set.") == (None, False)          # the last text of the turn
+    assert reply("") == (None, False)
+    assert last_reply(tmp_path / "none.jsonl") == (None, False)
+    p = write(tmp_path / "c.jsonl", [rec("user", "go"), rec("assistant", "DONE\nAnything else?")])
+    cache = WordCache()
+    assert cache.get(p) == "DONE" and cache.asks(p) is True
+    assert cache.asks(tmp_path / "none.jsonl") is False
+
+
 def test_prose_yields_none():
     assert last_status_word(fx("prose_only.jsonl")) is None
 

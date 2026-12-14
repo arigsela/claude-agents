@@ -1,6 +1,6 @@
-"""Last checkpoint status word of a Claude Code transcript.
+"""Last checkpoint status word of a Claude Code transcript, and whether its last reply ends with a question.
 
-Privacy: transcripts hold client data. Only the matched status word leaves
+Privacy: transcripts hold client data. Only the matched status word and that yes or no leave
 this module; no transcript text appears in return values, exceptions or logs.
 """
 import json
@@ -53,7 +53,20 @@ def _match(text: object) -> str | None:
     return None
 
 
+def _asks(text: object) -> bool:
+    """Whether the reply's last line ends with a question mark, markdown and quotes aside."""
+    if not isinstance(text, str):
+        return False
+    lines = [ln for ln in (ln.rstrip(" \t\r*_`\"')”’") for ln in text.split("\n")) if ln]
+    return bool(lines) and lines[-1].endswith(("?", "？"))
+
+
 def last_status_word(path: Path, tail_bytes: int = 262144) -> str | None:
+    return last_reply(path, tail_bytes)[0]
+
+
+def last_reply(path: Path, tail_bytes: int = 262144) -> tuple[str | None, bool]:
+    """(status word, whether the last text to the person ends with a question) of the last turn."""
     try:
         recs = []
         for line in _read_tail_lines(Path(path), tail_bytes):
@@ -82,26 +95,33 @@ def last_status_word(path: Path, tail_bytes: int = 262144) -> str | None:
                     last_send = inp.get("message") if isinstance(inp, dict) else None
                 elif b.get("type") == "text":
                     last_text = b.get("text")
-        return _match(last_send if last_send is not None else last_text)
+        return _match(last_send if last_send is not None else last_text), _asks(last_text)
     except Exception:
-        return None
+        return None, False
 
 
 class WordCache:
     def __init__(self) -> None:
-        self._seen: dict[Path, tuple[tuple[int, int], str | None]] = {}
+        self._seen: dict[Path, tuple[tuple[int, int], tuple[str | None, bool]]] = {}
 
-    def get(self, path: Path) -> str | None:
+    def _reply(self, path: Path) -> tuple[str | None, bool]:
         path = Path(path)
         try:
             st = path.stat()
         except OSError:
             self._seen.pop(path, None)
-            return None
+            return None, False
         key = (st.st_mtime_ns, st.st_size)
         hit = self._seen.get(path)
         if hit and hit[0] == key:
             return hit[1]
-        word = last_status_word(path)
-        self._seen[path] = (key, word)
-        return word
+        reply = last_reply(path)
+        self._seen[path] = (key, reply)
+        return reply
+
+    def get(self, path: Path) -> str | None:
+        return self._reply(path)[0]
+
+    def asks(self, path: Path) -> bool:
+        """Whether the last reply ends with a question: read with the word, from the same pass."""
+        return self._reply(path)[1]

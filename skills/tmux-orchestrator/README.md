@@ -222,6 +222,25 @@ borders stay grey.
 4. Trust and permission prompts in agent panes are yours. The orchestrator tells you which pane;
    click it, or ask the orchestrator to `focus` it.
 
+### Agent models
+
+An orchestrator plans and judges reports, so it usually runs on your most capable model. Its
+agents rarely need that, and `spawn` never passes the orchestrator's model on:
+
+| Agent started with | Runs on |
+|---|---|
+| `spawn <name> <dir>` | `opus`, or the profile's `agent_model` |
+| `spawn <name> <dir> --model sonnet` | `sonnet`: the orchestrator picks it for simple, mechanical tasks |
+| `spawn <name> <dir> --model fable` | `fable`: only when you ask for it |
+
+- `AGENT_MODEL=<name>` in the orchestrator's environment replaces the default for every spawn.
+- `agents.sh status` has a MODEL column, and `agents.sh doctor` prints the command and model
+  agents start with. `restart` keeps an agent's model.
+- An orchestrator started from another Claude profile (`CLAUDE_CONFIG_DIR`) starts its agents
+  with that profile's `claude_cmd` from `~/.claude/board/profiles.json`, so they use the same
+  login. Give that entry `"agent_model": "sonnet"` to make its agents default to Sonnet.
+- Agents that were running before this change show `-` and keep the model they started with.
+
 ### tmux keys
 
 - The prefix is Ctrl-b. Press Ctrl-b, let go, then press the next key.
@@ -246,15 +265,19 @@ The dot by each name (hover it for the meaning):
 |---|---|
 | Red | A permission, trust or question prompt waits in the terminal |
 | Orange | Its last reply starts `NEEDS_YES`, `NEEDS_CONTEXT` or `BLOCKED`: it asks you something |
-| Green | Its turn ended, with no status word |
+| Green | Its turn ended and nothing of its own is running: it is yours |
 | Blue with a check | Its last reply starts `DONE` |
 | Yellow | Working |
-| Dim green | Waiting: an agent on its orchestrator, or an orchestrator whose last reply starts `WAITING` |
+| Hollow grey ring | An orchestrator waiting on its agents: one of them is working, or its last reply starts `WAITING` |
+| Dim green | An agent waiting on its orchestrator |
 | Grey | Ended |
 
 Red and orange rows always count in the Dock badge. Green and blue ones count until you open them.
-Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
-before that rule reads as green.
+Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One that writes
+none is still told apart: while any of its agents is working it shows the hollow ring and a note
+such as "2 agents working", unless its last reply ends with a question, which keeps it green.
+
+Ended today lists orchestrators only. An agent that ended is restarted from its orchestrator.
 
 The top bar shows plan usage per profile: the weekly limit, and the 5-hour one when Claude Code
 reports it. Each shows how much is left, a bar with a tick for how much of the week (or 5 hours)
@@ -286,7 +309,7 @@ tmux session named `board-shell`, so it has your usual `PATH`, aliases and funct
   one runs. `exit` closes a tab.
 - Hiding the panel, closing the board or restarting its server leaves the shells running: a long
   command carries on, and the panel shows it again when you come back.
-- Drag the panel's top edge to resize it.
+- Drag the bar between the conversation and the shell to resize it. Double-click the bar for the default size.
 
 Selecting text in either terminal copies it: drag over it, and it is on the clipboard when you
 let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's
@@ -390,11 +413,13 @@ is always there. `home` may start with `~/`; `claude_cmd` is a full path.
 
 ```json
 [
-  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client" }
+  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client",
+    "agent_model": "sonnet" }
 ]
 ```
 
-A missing or invalid file leaves only `claude`, and the board logs one line.
+A missing or invalid file leaves only `claude`, and the board logs one line. `agent_model` is
+optional and only `agents.sh` reads it: see "Agent models" above.
 
 Limits:
 

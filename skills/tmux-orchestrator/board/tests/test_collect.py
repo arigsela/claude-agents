@@ -143,6 +143,20 @@ def test_collect_timers_flow_into_the_row_and_its_json(wired, monkeypatch, tmp_p
     assert b.groups and not any(r.timers for g in b.groups for r in g.rows)
 
 
+def test_collect_a_question_keeps_an_orchestrator_your_turn(wired, monkeypatch, tmp_path):
+    from board.model import State
+    t = tmp_path / "t.jsonl"
+    monkeypatch.setattr(C, "find_transcript", lambda home, sid: t if sid == "s1" else None)
+
+    def orch_state(text):
+        t.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n" + json.dumps(
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}) + "\n")
+        b = C.collect(tmp_path, NOW, WordCache())
+        return next(r for g in b.groups for r in g.rows if r.role == "orchestrator").state
+    assert orch_state("The agent is on it.") is State.WAITING_AGENTS   # the wired agent pane is working
+    assert orch_state("The agent is on it. Should I also open the PR?") is State.YOUR_TURN
+
+
 def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
     t = tmp_path / "t.jsonl"
     t.write_text(json.dumps({"type": "assistant"}) + "\n")

@@ -9,7 +9,7 @@
     "your-turn": "Your turn: no status word",
     "done": "Done",
     "working": "Working",
-    "waiting-agents": "Waiting on its agents",
+    "waiting-agents": "Waiting on its agents: nothing for you yet",
     "waiting-orchestrator": "Waiting on its orchestrator",
     "ended": "Ended",
   };
@@ -442,6 +442,7 @@
     e.preventDefault();
     const grip = $("shell-grip"), main = $("main");
     grip.setPointerCapture(e.pointerId);
+    grip.classList.add("dragging");
     const move = (ev) => {
       const box = main.getBoundingClientRect();
       const h = Math.round(Math.min(box.height - 80, Math.max(90, box.bottom - ev.clientY)));
@@ -449,11 +450,18 @@
       localStorage.setItem("board.shellH", String(h));
     };
     const up = () => {
+      grip.classList.remove("dragging");
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
+  $("shell-grip").addEventListener("dblclick", () => {  // back to the size the panel starts with
+    $("shell-panel").style.removeProperty("--shell-h");
+    localStorage.removeItem("board.shellH");
   });
 
   function resume(sessionId) {
@@ -638,7 +646,7 @@
   }
   $("auto-order").addEventListener("click", () => sendJson({ type: "order", keys: [] }));
 
-  function rowEl(r) {
+  function rowEl(r, busy) {  // busy: how many rows of its group are working
     const d = el("div", `row s-${r.state}${r.unseen ? " unseen" : ""}${r.role === "agent" ? " agent" : ""}${r.pane && r.pane === lastPane ? " selected" : ""}`);
     d.title = r.title || r.name || "";
     const dot = el("span", "dot");
@@ -649,6 +657,9 @@
     if (r.cwd) body.appendChild(el("span", "cwd", basename(r.cwd)));
     if (r.since) body.appendChild(el("span", "since", r.since));
     if (r.word) body.appendChild(el("span", "chip word", r.word));
+    if (r.state === "waiting-agents" && busy) {
+      body.appendChild(el("span", "chip busy", `${busy} ${busy === 1 ? "agent" : "agents"} working`));
+    }
     if (r.profile && r.profile !== "claude") body.appendChild(el("span", "chip profile", r.profile));
     const chip = prChip(r.prs || []);
     if (chip) body.appendChild(chip);
@@ -699,7 +710,8 @@
       const wrap = el("div", "group");
       wrap.dataset.key = g.key;
       wrap.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
-      for (const r of g.rows) wrap.appendChild(rowEl(r));
+      const busy = g.rows.filter((x) => x.state === "working").length;
+      for (const r of g.rows) wrap.appendChild(rowEl(r, busy));
       addDrag(wrap);
       groups.appendChild(wrap);
     }
