@@ -135,7 +135,8 @@ def _file(relative: str, headers: dict | None = None) -> web.StreamResponse:
     path = (STATIC_DIR / relative).resolve()
     if STATIC_DIR.resolve() not in path.parents or not path.is_file():
         raise web.HTTPNotFound()
-    return web.FileResponse(path, headers=headers)
+    # no-cache: the browser keeps its copy but asks first, so a reload always gets the page's current script
+    return web.FileResponse(path, headers=headers or {"Cache-Control": "no-cache"})
 
 
 async def index(request: web.Request) -> web.StreamResponse:

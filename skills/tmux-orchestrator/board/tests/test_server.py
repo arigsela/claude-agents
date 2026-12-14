@@ -278,6 +278,7 @@ async def test_static_serving(client, monkeypatch, tmp_path):
     assert r.status == 200 and await r.read() == b"// sw"
     r = await client.get("/static/static/x.js", headers=page(client))
     assert r.status == 200 and await r.read() == b"var x;"
+    assert r.headers["Cache-Control"] == "no-cache"  # a reload always asks for the current script
     assert (await client.get("/offline.html", headers=page(client))).status == 404
     assert (await client.get("/static/missing.js", headers=page(client))).status == 404
     from yarl import URL

@@ -44,6 +44,44 @@
   function sendBytes(bytes) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(bytes);
   }
+  // The wheel, sent to tmux as mouse reports by the board itself. xterm 6.0 scales a wheel step under 50px to
+  // 0.3 of its distance, so a mouse-wheel notch (about 4px on macOS) and a slow trackpad swipe sent nothing.
+  // A notch now scrolls at least one line; a trackpad scrolls by the distance moved.
+  function wheelLines(e, cellH, rows, st) {
+    const px = e.deltaMode === 1 ? e.deltaY * cellH : e.deltaMode === 2 ? e.deltaY * cellH * rows : e.deltaY;
+    // Chrome reports wheelDeltaY as 3 x deltaY for a trackpad's pixel-precise steps, and as 120 a notch for a mouse
+    const precise = e.deltaMode === 0 && Math.abs(Math.abs(e.wheelDeltaY || 0) - 3 * Math.abs(e.deltaY)) < 1;
+    let lines;
+    if (precise) {
+      if (e.timeStamp - st.last > 300 || Math.sign(st.partial) !== Math.sign(px)) st.partial = 0;  // a new swipe
+      st.partial += px / cellH;
+      lines = Math.trunc(st.partial);
+      st.partial -= lines;
+    } else {
+      lines = Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / cellH));
+    }
+    st.last = e.timeStamp;
+    return Math.max(-30, Math.min(30, lines));
+  }
+  function wheelToTmux(t, send) {
+    const st = { partial: 0, last: 0 };
+    t.attachCustomWheelEventHandler((e) => {
+      const screen = t.element && t.element.querySelector(".xterm-screen");
+      if (!screen || t.modes.mouseTrackingMode === "none" || e.shiftKey || e.deltaY === 0) return true;
+      const box = screen.getBoundingClientRect();
+      const cellW = box.width / t.cols, cellH = box.height / t.rows;
+      if (!(cellW > 0 && cellH > 0)) return true;
+      const lines = wheelLines(e, cellH, t.rows, st);
+      if (lines) {  // SGR mouse report, the encoding tmux asks for: button 64 is wheel up, 65 wheel down
+        const col = Math.max(1, Math.min(t.cols, Math.floor((e.clientX - box.left) / cellW) + 1));
+        const row = Math.max(1, Math.min(t.rows, Math.floor((e.clientY - box.top) / cellH) + 1));
+        send(encoder.encode(`\x1b[<${lines < 0 ? 64 : 65};${col};${row}M`.repeat(Math.abs(lines))));
+      }
+      e.preventDefault();
+      return false;
+    });
+  }
+  wheelToTmux(term, sendBytes);
   term.onData((d) => sendBytes(encoder.encode(d)));
   term.onBinary((d) => sendBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
 
@@ -304,6 +342,7 @@
     shellBytes(encoder.encode(d));
   });
   shellTerm.onBinary((d) => shellBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
+  wheelToTmux(shellTerm, shellBytes);
 
   function toggleShell(want) {
     shellOpen = typeof want === "boolean" ? want : !shellOpen;

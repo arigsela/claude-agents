@@ -453,3 +453,13 @@ That is a real shell, so the panel is a second terminal, not a command box. The 
   `shell-ended`, `shell-error` back. Hiding the panel closes the socket, so no hidden client holds the window size.
 - **Not built.** Closing a tab from the page (type `exit`), renaming tabs, and a shell per conversation.
 
+## Wheel scrolling and static caching (Ari, 2026-12-14)
+
+- Ari could not scroll a conversation. xterm 6.0 scales a wheel step under 50px to 0.3 of its distance before it
+  reports it to tmux, so a mouse-wheel notch on macOS (about 4px) and a slow trackpad swipe sent nothing: ten 4px
+  steps produced no mouse report. The page now handles the wheel itself (`attachCustomWheelEventHandler`) and sends
+  SGR wheel reports: at least one line a notch for a mouse, the distance moved for a trackpad. Chrome tells the two
+  apart by `wheelDeltaY`, which is 3 x `deltaY` for a trackpad. Both terminals use it.
+- Static files went out with no `Cache-Control`, so Chrome could reuse an old `app.js` after a reload. They now
+  carry `no-cache`: the browser keeps its copy and asks before each use.
+
