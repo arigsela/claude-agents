@@ -3,7 +3,7 @@ from dataclasses import fields
 
 from board.ended import Ended
 from board.model import (ROW_KEYS, Row, Seen, State, badge, board_state, build_board, outside_state, state_requests,
-                         to_json)
+                         to_json, with_word)
 from board.sessions import LiveSession
 from board.tmuxdata import Pane
 
@@ -49,7 +49,42 @@ def test_board_state_table():
 
 def test_state_sort_order():
     assert sorted(State, key=list(State).index) == [
-        State.NEEDS_YOU, State.YOUR_TURN, State.WORKING, State.WAITING_ORCH, State.ENDED]
+        State.NEEDS_YOU, State.ASKS_YOU, State.YOUR_TURN, State.DONE, State.WORKING, State.WAITING_AGENTS,
+        State.WAITING_ORCH, State.ENDED]
+
+
+def test_status_word_splits_your_turn():
+    for w in ("NEEDS_YES", "NEEDS_CONTEXT", "BLOCKED"):
+        assert with_word(State.YOUR_TURN, w) is State.ASKS_YOU
+    assert with_word(State.YOUR_TURN, "DONE") is State.DONE
+    assert with_word(State.YOUR_TURN, "WAITING") is State.WAITING_AGENTS
+    assert with_word(State.YOUR_TURN, None) is State.YOUR_TURN
+    assert with_word(State.YOUR_TURN, "OTHER") is State.YOUR_TURN
+    for s in (State.NEEDS_YOU, State.WORKING, State.WAITING_ORCH, State.ENDED):
+        for w in ("NEEDS_YES", "DONE", "WAITING", None):
+            assert with_word(s, w) is s  # a prompt, a spinner or an agent waiting on its orchestrator wins
+
+
+def test_orchestrator_word_sets_its_row_state():
+    panes, lv = _two()
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {"s1": "NEEDS_YES", "s2": "DONE"}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.ASKS_YOU
+    assert row_by_name(b, "agent1").state is State.WAITING_ORCH  # its DONE went to the orchestrator
+    for w, st in (("DONE", State.DONE), ("WAITING", State.WAITING_AGENTS), ("BLOCKED", State.ASKS_YOU)):
+        b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {"s1": w}, [], CMDS)
+        assert row_by_name(b, "orch-a").state is st
+    b = build_board(lv, panes, {"%1": "working", "%2": "idle"}, {"s1": "DONE"}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.WORKING
+    b = build_board(lv, panes, {"%1": "permission", "%2": "idle"}, {"s1": "DONE"}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.NEEDS_YOU
+
+
+def test_outside_row_word_sets_its_state():
+    lv = [live(7, "s7", "asks", None, None), live(8, "s8", "done", None, None),
+          live(9, "s9", "busy", None, None, status="busy")]
+    b = build_board(lv, [], {}, {"s7": "NEEDS_CONTEXT", "s8": "DONE", "s9": "DONE"}, [], CMDS)
+    assert [(r.name, r.state) for r in b.groups[0].rows] == [
+        ("asks", State.ASKS_YOU), ("done", State.DONE), ("busy", State.WORKING)]
 
 
 def _two():
@@ -257,6 +292,20 @@ def test_badge_counts_needs_you_and_unseen_your_turn():
     assert badge(b2, s) == 4  # same key, new since: re-armed
 
 
+def test_badge_counts_asks_you_always_and_done_until_seen():
+    panes = [pane(f"%{i}", f"g{i}", since=f"08:0{i}") for i in (1, 2, 3)]
+    lv = [live(i, f"s{i}", f"n{i}", f"%{i}", f"g{i}") for i in (1, 2, 3)]
+    words = {"s1": "NEEDS_YES", "s2": "DONE", "s3": "WAITING"}
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle", "%3": "idle"}, words, [], CMDS)
+    s = Seen()
+    assert badge(b, s) == 2  # waiting-agents never counts
+    s.mark(rows(b)["%1"]); s.mark(rows(b)["%2"])
+    assert badge(b, s) == 1  # asks-you counts until it is answered
+    out = build_board([live(7, "s7", "solo", None, None), live(8, "s8", "fin", None, None)], [], {},
+                      {"s7": "BLOCKED", "s8": "DONE"}, [], CMDS)
+    assert badge(out, Seen()) == 1  # an outside row that asks counts; an outside done can never be marked seen
+
+
 def test_badge_leaves_out_idle_outside_rows():
     """Outside rows can't be opened, so never marked seen: their your-turn would count forever."""
     lv = [live(7, "s7", "solo", None, None, status="idle"), live(8, "s8", "busy", None, None, status="busy")]
@@ -274,7 +323,7 @@ def test_to_json_has_no_text_fields():
     assert set(j) == {"groups", "ended", "badge"}
     rj = j["groups"][0]["rows"][0]
     assert set(rj) == ROW_KEYS
-    assert rj["state"] == "your-turn" and rj["unseen"] is True
+    assert rj["state"] == "done" and rj["unseen"] is True  # idle, and its last reply starts DONE
     assert j["ended"][0]["session_id"] == "e"
     json.dumps(j)
 

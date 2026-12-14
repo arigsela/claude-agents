@@ -237,6 +237,22 @@ The board is a local web app in its own Chrome app window. It lists every Claude
 conversation on this Mac, needs-you first, and shows the selected one in a live tmux terminal.
 It needs `uv` and Google Chrome. The hooks from setup step 5 give it exact states.
 
+The dot by each name (hover it for the meaning):
+
+| Dot | Means |
+|---|---|
+| Red | A permission, trust or question prompt waits in the terminal |
+| Orange | Its last reply starts `NEEDS_YES`, `NEEDS_CONTEXT` or `BLOCKED`: it asks you something |
+| Green | Its turn ended, with no status word |
+| Blue with a check | Its last reply starts `DONE` |
+| Yellow | Working |
+| Dim green | Waiting: an agent on its orchestrator, or an orchestrator whose last reply starts `WAITING` |
+| Grey | Ended |
+
+Red and orange rows always count in the Dock badge. Green and blue ones count until you open them.
+Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
+before that rule reads as green.
+
 First run: this starts the server if it is not running and opens the window.
 
 ```bash

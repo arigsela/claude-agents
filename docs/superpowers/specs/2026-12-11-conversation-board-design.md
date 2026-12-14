@@ -24,7 +24,7 @@ switches Ghostty windows or tmux sessions to find or answer an agent.
 1. A sidebar listing every live Claude conversation on this Mac, in every configured profile (`~/.claude`, plus any listed in
    `~/.claude/board/profiles.json`), grouped as a tree: orchestrator, then its agents.
 2. Each row shows: name, folder, state, since when, and the last checkpoint status word (`DONE`, `NEEDS_YES`,
-   `NEEDS_CONTEXT`, `BLOCKED`) when there is one.
+   `NEEDS_CONTEXT`, `BLOCKED`, `WAITING`) when there is one.
 3. Rows that wait on Ari sort first (see "States and order").
 4. Clicking a row shows that conversation's live terminal in the main area, with its pane selected. Ari types into it
    as in Ghostty: free text, permission menus, question forms.
@@ -174,6 +174,14 @@ The board's states, in sort order:
 4. **Waiting on orchestrator**: an agent whose turn ended after a prompt from its orchestrator (`@from` =
    `orchestrator`). The orchestrator handles it, so it doesn't count toward Ari's badge.
 5. **Ended**: Claude exited, and the pane is dead or at a shell.
+
+**The status word splits "Your turn"** (Ari, 2026-12-13). Orchestrators start every reply that ends a turn with a
+status word (`SKILL.md`, "Ending a turn"). A "Your turn" row whose last reply starts with one becomes:
+- **Asks you** (`NEEDS_YES`, `NEEDS_CONTEXT`, `BLOCKED`): orange, sorts right after "Needs you", and always counts in
+  the badge;
+- **Done** (`DONE`): blue with a check, sorts right after "Your turn", and counts until opened;
+- **Waiting on agents** (`WAITING`): dim green, sorts right after "Working", and never counts.
+A row with no word stays "Your turn". A prompt, a spinner or an agent waiting on its orchestrator wins over the word.
 
 Within a state, the oldest `since` comes first. A tree keeps orchestrators together: an orchestrator sorts by the
 most urgent state among itself and its agents, and its agents sort inside it.

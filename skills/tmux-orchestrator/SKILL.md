@@ -115,6 +115,18 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 - **Start with the decision:** `Approved: ...`, `Change: ...` or `Hold: ...`.
 - **If `send` refuses because the input line has text**, peek the pane. A grey suggestion (like "Check whether the orchestrator replied") is safe to type over: rerun with `send <name> --force "..."`. If it is the user's unsent draft, ask them first. `stop` applies the same check.
 
+## Ending a turn
+
+Start the last text you write in every turn with a status word, on its first line. The board reads only that word and colours your row with it.
+
+- `DONE <one line>`: everything the user asked for is finished, and nothing waits on them.
+- `NEEDS_YES <exact action>`: a step waits for the user's yes.
+- `NEEDS_CONTEXT <question>`: you need an answer or a decision from the user.
+- `BLOCKED <reason>`: you cannot go on without something only the user can give.
+- `WAITING <on what>`: agents are still working, `agents.sh watch` will wake you, and nothing waits on the user.
+
+When more than one applies, use the first in this list's order of urgency: `NEEDS_YES`, `NEEDS_CONTEXT`, `BLOCKED`, `WAITING`, `DONE`.
+
 ## Recovery
 
 | Situation | Do |

@@ -59,6 +59,12 @@ def test_sidechain_ignored():
     assert last_status_word(fx("sidechain_ignored.jsonl")) is None
 
 
+def test_orchestrator_waiting_word(tmp_path):
+    p = write(tmp_path / "w.jsonl", [rec("user", "go"), rec("assistant", "WAITING on agent1 and agent2")])
+    assert last_status_word(p) == "WAITING"
+    assert "WAITING" in STATUS_WORDS
+
+
 def test_prose_yields_none():
     assert last_status_word(fx("prose_only.jsonl")) is None
 

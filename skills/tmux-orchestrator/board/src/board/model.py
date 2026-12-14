@@ -9,10 +9,13 @@ from .sessions import LiveSession
 from .tmuxdata import Pane
 
 
-class State(str, Enum):
+class State(str, Enum):  # in sort order
     NEEDS_YOU = "needs-you"
+    ASKS_YOU = "asks-you"              # idle, and its last reply starts NEEDS_YES, NEEDS_CONTEXT or BLOCKED
     YOUR_TURN = "your-turn"
+    DONE = "done"                      # idle, and its last reply starts DONE
     WORKING = "working"
+    WAITING_AGENTS = "waiting-agents"  # idle, and its last reply starts WAITING: its agents are still at work
     WAITING_ORCH = "waiting-orchestrator"
     ENDED = "ended"
 
@@ -35,6 +38,22 @@ def board_state(pane_state: str, from_: str | None, role: str) -> State:
 
 def outside_state(status: str) -> State:
     return State.WORKING if status == "busy" else State.YOUR_TURN
+
+
+ASKS_WORDS = ("NEEDS_YES", "NEEDS_CONTEXT", "BLOCKED")
+
+
+def with_word(state: State, word: str | None) -> State:
+    """A your-turn row's status word says whether it asks something, finished, or waits on its agents."""
+    if state is not State.YOUR_TURN:
+        return state
+    if word in ASKS_WORDS:
+        return State.ASKS_YOU
+    if word == "DONE":
+        return State.DONE
+    if word == "WAITING":
+        return State.WAITING_AGENTS
+    return state
 
 
 @dataclass
@@ -190,9 +209,10 @@ def build_board(
                 # shows a prompt (Claude at the trust dialog has written no session file yet)
                 ps = (ps if p.agent or ps in PROMPTS else None) or "dead"
             name = agent or title
-            state = board_state(ps, p.from_, role)
+            word = words.get(s.session_id) if s else None
+            state = with_word(board_state(ps, p.from_, role), word)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
-                      p.since, words.get(s.session_id) if s else None, p.pane_id, sess, True,
+                      p.since, word, p.pane_id, sess, True,
                       None, False, s.session_id if s else None)
             if not s and state is State.ENDED:  # a pane at a prompt runs Claude: nothing to resume
                 e = _match_ended(unused, title, sess, role)
@@ -210,9 +230,10 @@ def build_board(
     if outside_live:
         orows = []
         for s in outside_live:
-            t = live_title(s)
-            orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", outside_state(s.status),
-                             _hhmm(s.status_updated_ms), words.get(s.session_id), None, None, False,
+            t, word = live_title(s), words.get(s.session_id)
+            state = with_word(outside_state(s.status), word)
+            orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", state,
+                             _hhmm(s.status_updated_ms), word, None, None, False,
                              None, False, s.session_id))
         orows.sort(key=lambda r: (*_row_key(r), r.name))
         groups.append(Group("outside", "outside", orows))
@@ -239,11 +260,13 @@ class Seen:
 
 
 def badge(board: Board, seen: Seen) -> int:
-    """Needs-you rows, plus unseen your-turn rows the page can open (an outside row is never marked seen)."""
+    """Rows that need or ask you, plus unseen your-turn and done rows the page can open (an outside row is never
+    marked seen)."""
     n = 0
     for g in board.groups:
         for r in g.rows:
-            if r.state is State.NEEDS_YOU or (r.state is State.YOUR_TURN and r.role != "outside" and seen.unseen(r)):
+            if r.state in (State.NEEDS_YOU, State.ASKS_YOU) or (
+                    r.state in (State.YOUR_TURN, State.DONE) and r.role != "outside" and seen.unseen(r)):
                 n += 1
     return n
 

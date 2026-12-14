@@ -3,6 +3,16 @@
   const BASE_TITLE = "Conversation board";
   const pageTitle = (badge) => (badge > 0 ? `(${badge}) ${BASE_TITLE}` : BASE_TITLE);
   const BACKOFF = [1, 2, 4, 8];  // seconds; then every 8
+  const STATE_LABEL = {
+    "needs-you": "Needs you: a prompt waits in the terminal",
+    "asks-you": "Asks you something (NEEDS_YES, NEEDS_CONTEXT or BLOCKED)",
+    "your-turn": "Your turn: no status word",
+    "done": "Done",
+    "working": "Working",
+    "waiting-agents": "Waiting on its agents",
+    "waiting-orchestrator": "Waiting on its orchestrator",
+    "ended": "Ended",
+  };
 
   const $ = (id) => document.getElementById(id);
   // Every board value reaches the page through textContent, never as markup.
@@ -138,8 +148,8 @@
   }
 
   function openNextWaiting() {
-    const r = allRows().find((x) => x.openable && x.pane &&
-      (x.state === "needs-you" || (x.state === "your-turn" && x.unseen)));
+    const r = allRows().find((x) => x.openable && x.pane && (x.state === "needs-you" || x.state === "asks-you" ||
+      ((x.state === "your-turn" || x.state === "done") && x.unseen)));
     if (r) openRow(r);
   }
   $("next-waiting").addEventListener("click", openNextWaiting);
@@ -161,7 +171,9 @@
   function rowEl(r) {
     const d = el("div", `row s-${r.state}${r.unseen ? " unseen" : ""}${r.role === "agent" ? " agent" : ""}${r.pane && r.pane === lastPane ? " selected" : ""}`);
     d.title = r.title || r.name || "";
-    d.appendChild(el("span", "dot"));
+    const dot = el("span", "dot");
+    dot.title = STATE_LABEL[r.state] || "";
+    d.appendChild(dot);
     const body = el("span", "body");
     body.appendChild(el("span", "name", r.name));
     if (r.cwd) body.appendChild(el("span", "cwd", basename(r.cwd)));

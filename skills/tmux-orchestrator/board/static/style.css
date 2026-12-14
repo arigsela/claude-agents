@@ -8,6 +8,8 @@
   --green: #22c55e;
   --yellow: #eab308;
   --dim-green: #3f7d58;
+  --orange: #f97316;
+  --blue: #3b82f6;
   --grey: #6b7280;
 }
 * { box-sizing: border-box; }
@@ -37,12 +39,17 @@ button:hover { border-color: var(--dim); }
 .row.agent { padding-left: 24px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--grey); }
 .s-needs-you .dot { background: var(--red); }
+.s-asks-you .dot { background: var(--orange); }
 .s-your-turn .dot { background: var(--green); }
+.s-done .dot { background: var(--blue); position: relative; }
+.s-done .dot::after { content: "\2713"; position: absolute; inset: 0; color: #fff; font-size: 8px; font-weight: 700;
+  line-height: 10px; text-align: center; }
 .s-working .dot { background: var(--yellow); }
-.s-waiting-orchestrator .dot { background: var(--dim-green); }
+.s-waiting-agents .dot, .s-waiting-orchestrator .dot { background: var(--dim-green); }
 .s-ended .dot { background: var(--grey); }
 .s-needs-you .name { color: var(--red); }
-.s-waiting-orchestrator .name { color: var(--dim-green); }
+.s-asks-you .name { color: var(--orange); }
+.s-waiting-agents .name, .s-waiting-orchestrator .name { color: var(--dim-green); }
 .s-ended .name { color: var(--grey); }
 .body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

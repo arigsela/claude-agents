@@ -7,8 +7,8 @@ import json
 import re
 from pathlib import Path
 
-STATUS_WORDS = ("DONE", "NEEDS_YES", "NEEDS_CONTEXT", "BLOCKED")
-_WORD_RE = re.compile(r"^(DONE|NEEDS_YES|NEEDS_CONTEXT|BLOCKED)\b")
+STATUS_WORDS = ("DONE", "NEEDS_YES", "NEEDS_CONTEXT", "BLOCKED", "WAITING")  # WAITING: an orchestrator's agents work
+_WORD_RE = re.compile(r"^(DONE|NEEDS_YES|NEEDS_CONTEXT|BLOCKED|WAITING)\b")
 _STRIP = " \t\r\n\f\v*#>`"
 
 
