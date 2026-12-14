@@ -57,6 +57,7 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 | `idle` | At its prompt | `peek` it. A checkpoint block means it is waiting for you |
 | `permission` | Asking to run a tool | Tell the user which agent and what command. Never answer it |
 | `trust` | Folder trust dialog | Tell the user to pick "Yes, I trust this folder". Esc or "No, exit" closes the agent |
+| `question` | A question form (AskUserQuestion) | Tell the user; never answer it |
 | `dead` | Claude exited; pane kept | `restart` |
 | `shell` | Shell prompt, no Claude | `restart`, or ask the user |
 
@@ -83,6 +84,7 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
   - report to your recorded name,
   - otherwise print its checkpoint block and wait at its prompt,
   - start every checkpoint with a status word: `DONE`, `NEEDS_YES <exact command>`, `NEEDS_CONTEXT <question>` or `BLOCKED <reason>`.
+- **`spawn` starts every prompt with `Orchestrator: `** (added once, for the default and for `--prompt`), so the hook records `@from=orchestrator` and the board knows the agent waits on you.
 - **`--prompt` replaces the whole default.** Keep its SendMessage, fallback and status-word sentences in any prompt you write.
 - **Write each `HANDOVER.md` from [handover-template.md](handover-template.md).** An agent that runs a plan gets it through implement-task: the plan's header names that skill, so its stops and Submit gate load with the plan.
 - **Agents build inline by default.** The handover's `## Build` line says so, and implement-task's Build follows it. A spawned agent is already a separate session with its own context, so a subagent per task adds a cold start and a review round to every task, run one after another. Name subagents in the handover only for a reason:
@@ -113,6 +115,18 @@ Script: `bash ~/.claude/skills/tmux-orchestrator/scripts/agents.sh <command>` (w
 - **Start with the decision:** `Approved: ...`, `Change: ...` or `Hold: ...`.
 - **If `send` refuses because the input line has text**, peek the pane. A grey suggestion (like "Check whether the orchestrator replied") is safe to type over: rerun with `send <name> --force "..."`. If it is the user's unsent draft, ask them first. `stop` applies the same check.
 
+## Ending a turn
+
+Start the last text you write in every turn with a status word, on its first line. The board reads only that word and colours your row with it.
+
+- `DONE <one line>`: everything the user asked for is finished, and nothing waits on them.
+- `NEEDS_YES <exact action>`: a step waits for the user's yes.
+- `NEEDS_CONTEXT <question>`: you need an answer or a decision from the user.
+- `BLOCKED <reason>`: you cannot go on without something only the user can give.
+- `WAITING <on what>`: agents are still working, `agents.sh watch` will wake you, and nothing waits on the user.
+
+When more than one applies, use the first in this list's order of urgency: `NEEDS_YES`, `NEEDS_CONTEXT`, `BLOCKED`, `WAITING`, `DONE`.
+
 ## Recovery
 
 | Situation | Do |
@@ -135,6 +149,7 @@ Give this to the user when they ask how to drive tmux:
 - Ctrl-b then `z` zooms the current pane to full screen. Press it again to go back.
 - Ctrl-b then a number switches tab. Ctrl-b then `w` lists every tab.
 - Ctrl-b then `d` detaches. Everything keeps running. Come back with `tmux new -A -s <session>`.
+- Open the board: `bash ~/.claude/skills/tmux-orchestrator/board/board.sh open`. Every conversation, needs-you first, with a live terminal.
 - Closing the laptop lid sleeps the Mac and pauses every agent. Nothing is lost; a request that was in flight may need a nudge.
 
 ## Shutdown

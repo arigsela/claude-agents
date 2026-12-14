@@ -1,0 +1,5 @@
+#!/bin/bash
+# Fake ps -o lstart= -p <pid>: prints $FAKE_TMUX_DIR/lstart-<pid>.
+pid=""
+while [ $# -gt 0 ]; do case "$1" in -p) pid="$2"; shift 2 ;; *) shift ;; esac; done
+cat "${FAKE_TMUX_DIR:?}/lstart-$pid" 2>/dev/null || exit 1

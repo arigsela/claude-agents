@@ -1,0 +1,3 @@
+{"type":"user","entrypoint":"cli","cwd":"/tmp/work/orch-a","sessionId":"id-agent"}
+{"type":"custom-title","customTitle":"orch-a-agent1","sessionId":"id-agent"}
+{"type":"assistant","message":"not parsed"}

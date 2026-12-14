@@ -1,0 +1,1 @@
+{"pid": 28020, "sessionId": "aaaa0001-0000-0000-0000-000000000001", "cwd": "/work/proj", "startedAt": 1781000000000, "procStart": "Fri Dec 11 13:29:47 2026", "name": "orch-a", "status": "busy", "statusUpdatedAt": 1781000005000, "tmux": "orch-a:@3.%6"}

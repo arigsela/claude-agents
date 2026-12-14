@@ -1,0 +1,3 @@
+{"type":"user","entrypoint":"cli","cwd":"/tmp/work/client","sessionId":"id-client"}
+{"type":"custom-title","customTitle":"client-job","sessionId":"id-client"}
+{"type":"assistant","message":"not parsed"}

@@ -32,6 +32,8 @@ waiting at its prompt.
 | `scripts/agents.sh` | `spawn`, `status`, `peek`, `send`, `watch`, `restart`, `stop` and the rest. Run `bash scripts/agents.sh help` |
 | `scripts/agent-state-hook.sh` | Claude Code hook that records each session's state on its tmux pane, for the borders and status bar |
 | `scripts/tmux-claude.sh` | The `tmux-claude` shell function that starts the orchestrator inside tmux |
+| `scripts/pane-state.sh` | The one rule for a pane's state, shared by `agents.sh` and the board: dead or at a shell first, then prompts on the screen (trust, permission, question), then the hook's state and Claude's own status, then the screen's spinner |
+| `board/` | The conversation board: a local web app and its `board.sh` launcher. See [The board](#the-board) |
 
 This is a plain skill folder, not a marketplace plugin. `SKILL.md`, the hooks and the shell
 function all call the scripts at the fixed path `~/.claude/skills/tmux-orchestrator/scripts/`,
@@ -110,7 +112,9 @@ source ~/.zshrc
 tmux-claude --help
 ```
 
-Usage: `tmux-claude <session> [repo] [prompt]`. `repo` is a path, or a folder name under `~/git`.
+Usage: `tmux-claude [--attach] <session> [repo] [prompt]`. `repo` is a path, or a folder name under `~/git`.
+When the conversation board is running, the session opens there and this terminal is left alone;
+`--attach` (first argument only) attaches this terminal as before.
 If your repos live elsewhere, pass the full path. An existing session is reattached as-is. When
 Claude exits, the pane drops to a shell instead of closing the session. The function also works
 when sourced from `~/.bashrc`.
@@ -226,6 +230,123 @@ borders stay grey.
 - Ctrl-b then a number switches tab. Ctrl-b then `w` lists every tab.
 - Ctrl-b then `d` detaches. Everything keeps running. Come back with `tmux-claude <session>` or
   `tmux attach -t <session>`.
+
+## The board
+
+The board is a local web app in its own Chrome app window. It lists every Claude Code
+conversation on this Mac, needs-you first, and shows the selected one in a live tmux terminal.
+It needs `uv` and Google Chrome. The hooks from setup step 5 give it exact states.
+
+The dot by each name (hover it for the meaning):
+
+| Dot | Means |
+|---|---|
+| Red | A permission, trust or question prompt waits in the terminal |
+| Orange | Its last reply starts `NEEDS_YES`, `NEEDS_CONTEXT` or `BLOCKED`: it asks you something |
+| Green | Its turn ended, with no status word |
+| Blue with a check | Its last reply starts `DONE` |
+| Yellow | Working |
+| Dim green | Waiting: an agent on its orchestrator, or an orchestrator whose last reply starts `WAITING` |
+| Grey | Ended |
+
+Red and orange rows always count in the Dock badge. Green and blue ones count until you open them.
+Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
+before that rule reads as green.
+
+First run: this starts the server if it is not running and opens the window.
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh open
+```
+
+Then choose Install from Chrome's window menu to get a Dock icon. After that, `open` opens the
+installed app while the server knows its login cookie is good. Otherwise it opens a window
+through the login link again, which logs the installed app in too. `board.sh` with no command
+does the same as `open`.
+
+If a board window says to log in again, run this; it opens the board through the login link:
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh login
+```
+
+Start it at login (a LaunchAgent that restarts the server if it stops), or remove that again:
+
+```bash
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh install
+bash ~/.claude/skills/tmux-orchestrator/board/board.sh uninstall
+```
+
+`install` writes `~/Library/LaunchAgents/local.tmux-orchestrator.board.plist`. Without it,
+`board.sh start`, `stop` and `status` run the server in the background. The server logs to
+`~/.claude/board/board.log`. The page is at `http://board.localhost:18490`; set `BOARD_PORT`
+to change the port.
+
+Security model:
+
+- The server listens on loopback only, on both `127.0.0.1` and `[::1]`, because Chrome tries
+  `[::1]` first for `board.localhost`. If another process already holds the port on either
+  address, the board does not start: a browser could reach that process as the board. It logs
+  `board not started: cannot listen on ...` in `board.log`. The page lives at
+  `http://board.localhost:<port>`: Chrome resolves every `*.localhost` name to this Mac by itself.
+- A random token in `~/.claude/board/token` (mode 0600) is exchanged once for an `HttpOnly`,
+  `SameSite=Strict` cookie scoped to `board.localhost`. Each time a window loads the
+  board, the cookie is renewed for 30 days. The server reads the token once at startup. To
+  rotate it, run `board.sh stop`, delete the file, then run `board.sh start`; under the
+  LaunchAgent, run `board.sh uninstall`, delete the file, then `board.sh install`. Then run
+  `board.sh login`.
+- Two addresses, one key each. On `board.localhost:<port>` only the cookie counts. On
+  `127.0.0.1:<port>` only the token as a `Bearer` header counts: that is how `board.sh` calls
+  the server. A browser that opens `127.0.0.1:<port>` is sent to `board.localhost`, and no
+  cookie is ever set for `127.0.0.1`. Any other `Host` is refused.
+- On `board.localhost`, every API call and the WebSocket need the cookie, and only `/healthz`,
+  `/login` and the static files are open. A WebSocket, and any request that changes something,
+  must come from `http://board.localhost:<port>` (its `Origin`).
+- On `127.0.0.1`, a call with the `Bearer` token needs no `Origin`: `board.sh`'s `POST /api/open`
+  sends none. Without the token, `/healthz` answers, the page and the static files redirect to
+  `board.localhost`, and everything else is refused. `/login` always redirects there, so no
+  cookie is ever set for `127.0.0.1`.
+- The page cannot be framed. It sends only pane ids, session names, Claude session ids, outside
+  row keys and keystrokes, never a command line.
+- A click on an outside row runs `ps`, then `osascript` (Ghostty) or `open -a` (other apps), only
+  for a process the current board lists outside tmux. The tty goes to the script as an argument,
+  never as script text.
+- Why `board.localhost`: browsers do not isolate cookies by port. On `127.0.0.1`, every page
+  you opened at `http://127.0.0.1:<any port>` (a dev server, a `kubectl port-forward`) would
+  receive the board's cookie, which is a shell login. On `board.localhost` only that name
+  receives it. Residual risk: a server you run as `board.localhost:<another port>` would
+  receive it too. Do not serve anything else under `board.localhost`.
+
+Extra Claude profiles (another `CLAUDE_CONFIG_DIR`, with its own launcher command) go in
+`~/.claude/board/profiles.json`, a local file that is never committed. `claude` (`~/.claude`)
+is always there. `home` may start with `~/`; `claude_cmd` is a full path.
+
+```json
+[
+  { "name": "client", "home": "~/.claude-client", "claude_cmd": "/opt/homebrew/bin/claude-client" }
+]
+```
+
+A missing or invalid file leaves only `claude`, and the board logs one line.
+
+Limits:
+
+- Most elicitation dialogs (question forms) show as needs-you, but you answer them in the terminal.
+- A conversation running outside tmux is listed, marked "outside tmux", and cannot be opened in
+  the app. A click on it brings its own terminal forward instead:
+  - Ghostty: its exact tab, found by its tty through Ghostty's AppleScript. The first click makes
+    macOS ask whether the board may control Ghostty. Allow it there, or later in System
+    Settings, Privacy & Security, Automation.
+  - VS Code's terminal: the VS Code window that has its folder open, found in VS Code's own
+    window list (`storage.json`). Pick the terminal tab there. If that list is out of date,
+    VS Code may open the folder in a new window.
+  - Any other app: that app comes forward.
+- The window size follows the client used last. If Ghostty is attached to the same session as
+  the board, its view resizes when the board's does.
+- Selecting a pane changes that window's active pane for every client, Ghostty's included.
+
+When the board is running, `tmux-claude` opens new sessions in it and leaves its terminal alone.
+`tmux-claude --attach` keeps the old behaviour and attaches that terminal.
 
 ## Mac notes
 
