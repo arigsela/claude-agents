@@ -163,15 +163,13 @@ class PrStatusCache:
 
 
 def row_prs(links: list[PrLink], status_of: Callable[[str], PrStatus | None]) -> list[dict]:
-    """The PRs a row shows: open and not a draft, or not known yet. Closed, merged and draft PRs drop out."""
+    """The PRs a row shows: only those gh read as open and not a draft. Merged, closed, draft, not yet read
+    and unreadable PRs drop out, so a merged PR gh cannot see never shows as active."""
     out = []
     for link in links:
         st = status_of(link.url)
-        if st is None or st.state == "UNKNOWN":
-            state, checks = "unknown", None
-        elif st.state == "OPEN" and not st.draft:
-            state, checks = "ready", st.checks
-        else:
+        if st is None or st.state != "OPEN" or st.draft:
             continue
-        out.append({"url": link.url, "repo": link.repo, "number": link.number, "state": state, "checks": checks})
+        out.append({"url": link.url, "repo": link.repo, "number": link.number, "state": "ready",
+                    "checks": st.checks})
     return out

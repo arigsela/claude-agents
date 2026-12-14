@@ -400,7 +400,8 @@ Ari asked for all three and left the design to the builder. The calls:
   Claude Code writes its `cost-state` record only now and then, so a total would undercount.
 - **PR labels.** A conversation's PRs come from the `pr-link` records in its transcript, read incrementally. A slower
   loop asks `gh pr view` for their state, at most every 2 minutes per open PR and never again once closed or merged.
-  A row shows open, non-draft PRs, coloured by their checks; a PR the active `gh` account cannot read shows grey.
+  A row shows open, non-draft PRs, coloured by their checks. Nothing else shows: not merged or closed PRs, and
+  not a PR the active `gh` account cannot read (Ari, 2026-12-14: only active PRs).
   Clicking the label opens the PR.
 - **Manual order.** Whole groups (an orchestrator with its agents, or the outside group) are dragged by their heading.
   The order is kept server-side in `~/.claude/board/order.json`. Groups not in it come first, in urgency order. Auto

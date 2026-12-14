@@ -72,7 +72,6 @@ button:hover { border-color: var(--dim); }
 .pr-ready { color: var(--green); }
 .pr-pending { color: var(--yellow); }
 .pr-fail { color: var(--red); }
-.pr-unknown { color: var(--grey); }
 .group-head { cursor: grab; }
 .group.dragging { opacity: .4; }
 #side-head button[hidden] { display: none; }

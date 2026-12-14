@@ -171,20 +171,14 @@
   }
 
   // --- rendering ---
-  // Ready PRs (open, not a draft) when there are any, else the ones gh could not read, in grey.
+  // Active PRs only: the server sends those gh read as open and not a draft.
   function prChip(all) {
-    const prs = all.filter((p) => PR_URL.test(p.url));
-    const ready = prs.filter((p) => p.state === "ready");
-    const shown = ready.length ? ready : prs;
+    const shown = all.filter((p) => p.state === "ready" && PR_URL.test(p.url));
     if (!shown.length) return null;
-    let cls = "pr-unknown";
-    if (ready.length) {
-      const checks = ready.map((p) => p.checks);
-      cls = checks.includes("fail") ? "pr-fail" : checks.includes("pending") ? "pr-pending" : "pr-ready";
-    }
+    const checks = shown.map((p) => p.checks);
+    const cls = checks.includes("fail") ? "pr-fail" : checks.includes("pending") ? "pr-pending" : "pr-ready";
     const chip = el("span", `chip pr ${cls}`, shown.length === 1 ? `PR #${shown[0].number}` : `${shown.length} PRs`);
-    chip.title = shown.map((p) => `${p.repo}#${p.number}: ` +
-      (p.state === "ready" ? `ready, checks ${p.checks || "none"}` : "state unknown to gh")).join("\n") +
+    chip.title = shown.map((p) => `${p.repo}#${p.number}: checks ${p.checks || "none"}`).join("\n") +
       "\nClick to open" + (shown.length > 1 ? " the first" : "");
     chip.addEventListener("click", (e) => {
       e.stopPropagation();

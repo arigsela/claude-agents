@@ -262,8 +262,8 @@ or are done, and how many PRs are ready.
 A conversation that opened a PR gets a label for it while the PR is open and not a draft
 (Claude Code records each PR it opens in the transcript). Green: checks passed or there are
 none. Yellow: checks running. Red: a check failed. Click it to open the PR. The board asks `gh`
-with its active account, at most every 2 minutes per PR. A PR that account cannot read shows
-grey, and closed, merged and draft PRs show nothing.
+with its active account, at most every 2 minutes per PR. Only PRs it reads as open show:
+merged, closed and draft PRs show nothing, and so do PRs that account cannot read.
 
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the top, and Auto goes back to sorting by urgency.
@@ -366,7 +366,7 @@ Limits:
   the board, its view resizes when the board's does.
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.
 - PR states come from the active `gh` account. A PR in a repository that account cannot read
-  shows grey until `gh` is switched to one that can.
+  shows no label until `gh` is switched to one that can.
 - While a manual order is set, needs-you groups no longer move to the top. Their colour, the
   badge and Next waiting still find them.
 

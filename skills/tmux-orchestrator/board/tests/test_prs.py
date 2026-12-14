@@ -132,7 +132,7 @@ def test_status_cache_caps_one_round():
     assert c.refresh_due(limit=10) == 10
 
 
-def test_row_prs_keeps_open_ready_and_unknown_only():
+def test_row_prs_keeps_open_non_draft_only():
     statuses = {URL: PrStatus("OPEN", False, "pass"), URL2: PrStatus("OPEN", True, "pass"),
                 "https://github.com/acme/app/pull/14": PrStatus("MERGED", False, "pass"),
                 "https://github.com/acme/app/pull/15": PrStatus("UNKNOWN", False, None)}
@@ -142,8 +142,4 @@ def test_row_prs_keeps_open_ready_and_unknown_only():
     out = row_prs(links, statuses.get)
     assert out == [
         {"url": URL, "repo": "acme/app", "number": 12, "state": "ready", "checks": "pass"},
-        {"url": "https://github.com/acme/app/pull/15", "repo": "acme/app", "number": 15, "state": "unknown",
-         "checks": None},
-        {"url": "https://github.com/acme/app/pull/16", "repo": "acme/app", "number": 16, "state": "unknown",
-         "checks": None},
     ]
