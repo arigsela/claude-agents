@@ -14,6 +14,7 @@
 <header id="topbar">
   <span id="usage"></span>
   <span id="counts"></span>
+  <button id="shell-toggle" type="button" title="Show or hide the shell (Ctrl+`)">Shell</button>
 </header>
 <div id="app">
   <aside id="sidebar">
@@ -31,8 +32,20 @@
     </section>
   </aside>
   <main id="main">
-    <div id="status" role="status"></div>
-    <div id="term"></div>
+    <div id="conv">
+      <div id="status" role="status"></div>
+      <div id="term"></div>
+    </div>
+    <section id="shell-panel" hidden>
+      <div id="shell-grip" title="Drag to resize"></div>
+      <header id="shell-head">
+        <span id="shell-tabs"></span>
+        <button id="shell-add" type="button" title="New shell tab, in the open conversation's folder">+</button>
+        <span id="shell-note" role="status"></span>
+        <button id="shell-hide" type="button" title="Hide the shell (Ctrl+`). It keeps running.">&#x2715;</button>
+      </header>
+      <div id="shell-term"></div>
+    </section>
   </main>
 </div>
 <dialog id="new-dialog">

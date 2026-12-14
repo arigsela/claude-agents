@@ -435,3 +435,21 @@ folder, profile and an optional first message.
 - A first message starting with `-` is refused instead of passed after `--`: nobody has checked that Claude's
   command line accepts `--`, and a wrong guess would break every start with a message.
 
+## Shell panel (Ari, 2026-12-14)
+
+Ari asked for a place in the app to run commands, and named AWS CLI commands, his own apply wrapper and OpenTofu.
+That is a real shell, so the panel is a second terminal, not a command box. The calls:
+
+- **Where.** A panel under the conversation terminal, so a command runs in view of the conversation that asked for
+  it. Toggled by a Shell button in the top bar or Ctrl+`; its height is dragged and remembered.
+- **What runs.** One tmux session, `board-shell`, of plain login shells, a tmux window per tab. tmux gives
+  persistence for free: hiding the panel or restarting the server only detaches. The session has no Claude and no
+  `@agent` pane, so the list leaves it out. Its status line is off; the panel draws the tabs.
+- **Folders.** The first shell and each `+` tab start in the folder of the conversation the page has open (looked
+  up on the server from the pane id), else the home folder. A tab is not tied to a conversation and does not
+  follow the selection: a running `tofu apply` must not move out of view because another row was clicked.
+- **Transport.** A second WebSocket, `/ws/shell`, with the same cookie and Origin rule as `/ws`: bytes both ways
+  for a `tmux attach` client of its own, text for `start`, `resize`, `tab-new`, `tab-select`, and `tabs`,
+  `shell-ended`, `shell-error` back. Hiding the panel closes the socket, so no hidden client holds the window size.
+- **Not built.** Closing a tab from the page (type `exit`), renaming tabs, and a shell per conversation.
+

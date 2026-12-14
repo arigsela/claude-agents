@@ -1046,3 +1046,63 @@ async def test_ws_new_form_lists_folders_and_profiles(make_client, source, tmp_p
     assert await next_msg(ws, "new-form") == {"type": "new-form", "folders": [str(live), "~/git/repo"],
                                               "profiles": ["claude", "client"]}
     await ws.close()
+
+
+# ---- Shell panel: /ws/shell -----------------------------------------------------------------------
+
+async def test_shell_socket_needs_the_page_cookie_and_origin(client):
+    assert (await client.get("/ws/shell", headers=page(client))).status == 401
+    for origin in (f"http://127.0.0.1:{client.bport}", f"http://localhost:{client.bport}", "https://evil.example"):
+        assert (await client.get("/ws/shell", headers={**cookie(client), "Origin": origin})).status == 403, origin
+    assert (await client.get("/ws/shell", headers=cookie(client))).status == 403  # no Origin at all
+
+
+async def test_shell_starts_in_the_open_conversations_folder_types_and_adds_tabs(live, make_client, source,
+                                                                                  tmp_path, monkeypatch):
+    monkeypatch.setattr(servermod, "SHELL_SECONDS", 0.05)
+    t = live.t
+    t.run("set", "-g", "default-shell", "/bin/sh")  # never the real login shell inside tests
+    t.run("set", "-g", "default-command", "cat")
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo.mkdir(), home.mkdir()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow(live.pane, "orch-a", cwd=str(repo))])], ended=[])
+    c = await make_client(home=home)
+    ws = await c.ws_connect("/ws/shell", headers=page_headers(c))
+    await ws.send_json({"type": "start", "cols": 90, "rows": 20, "pane": live.pane})
+    m = await next_msg(ws, "tabs")
+    assert [(x["active"], x["command"]) for x in m["tabs"]] == [(True, "cat")]
+    first = m["tabs"][0]["id"]
+    assert t.run("display", "-p", "-t", first, "#{session_name}|#{pane_start_path}").strip() == f"board-shell|{repo}"
+    (tty, width), = await until(lambda: tmux_clients(t))
+    assert width == "90"
+    await ws.send_bytes(b"typed-in-shell\r")
+    await until(lambda: "typed-in-shell" in t.run("capture-pane", "-p", "-t", first))
+    await terminal_bytes_with(ws, b"typed-in-shell")
+
+    await ws.send_json({"type": "tab-new", "pane": "%999"})  # no such conversation: the home folder
+    m = await until_msg(ws, "tabs", lambda m: len(m["tabs"]) == 2)
+    second = m["tabs"][1]["id"]
+    assert m["tabs"][1]["active"] and t.run("display", "-p", "-t", second, "#{pane_start_path}").strip() == str(home)
+    await ws.send_json({"type": "tab-select", "id": first})
+    await until_msg(ws, "tabs", lambda m: [x["active"] for x in m["tabs"]] == [True, False])
+    orch_window = t.run("display", "-p", "-t", live.pane, "#{window_id}").strip()
+    await ws.send_json({"type": "tab-select", "id": orch_window})  # a conversation's window is not a shell tab
+    assert await next_msg(ws, "shell-error") == {"type": "shell-error", "message": "no such shell tab"}
+
+    t.run("kill-session", "-t", "=board-shell")  # what the last `exit` does
+    assert await next_msg(ws, "shell-ended") == {"type": "shell-ended"}
+    await ws.send_json({"type": "start", "cols": 90, "rows": 20})
+    m = await next_msg(ws, "tabs")
+    assert len(m["tabs"]) == 1 and m["tabs"][0]["folder"] == str(home)
+    await ws.close()
+    await until(lambda: tmux_clients(t) == [])
+    assert "board-shell" in t.run("list-sessions", "-F", "#{session_name}")  # the shell outlives the page
+
+
+async def until_msg(ws, kind, pred, timeout=3.0):
+    async def go():
+        while True:
+            m = await next_msg(ws, kind, timeout)
+            if pred(m):
+                return m
+    return await asyncio.wait_for(go(), timeout)

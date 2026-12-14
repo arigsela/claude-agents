@@ -277,6 +277,17 @@ and those under `~/git`), a profile when you have more than one, and an optional
 It does what `tmux-claude` does, then opens the new conversation. A name that is already on the
 board opens that conversation instead of starting anything.
 
+Shell (top right, or Ctrl+`) opens a shell panel under the terminal, for commands you run
+yourself next to a conversation: `aws`, `tofu`, `git` and the like. It is your login shell in a
+tmux session named `board-shell`, so it has your usual `PATH`, aliases and functions.
+
+- The first shell starts in the open conversation's folder, or your home folder when none is open.
+- `+` adds a tab in the open conversation's folder. A tab shows its folder, and the command while
+  one runs. `exit` closes a tab.
+- Hiding the panel, closing the board or restarting its server leaves the shells running: a long
+  command carries on, and the panel shows it again when you come back.
+- Drag the panel's top edge to resize it.
+
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
@@ -311,6 +322,9 @@ to change the port.
 
 Security model:
 
+- The shell panel has its own WebSocket, `/ws/shell`, behind the same cookie and Origin checks as
+  the page's. It attaches only to the `board-shell` session, and a tab is selected only by an id
+  that session lists.
 - New starts Claude in a folder the page names. That adds no power: the page already gives a
   terminal. The server still checks every field: the name matches `[A-Za-z0-9_-]`, the folder
   exists, the profile is one from `profiles.json`, and every word of the command is quoted, so a
@@ -381,6 +395,8 @@ Limits:
 - The window size follows the client used last. If Ghostty is attached to the same session as
   the board, its view resizes when the board's does.
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.
+- The shell panel's scrollback starts again each time the panel is shown; tmux keeps the history
+  (prefix `[`). Two board windows showing the shell share one view, at the smaller window's size.
 - PR states come from the active `gh` account. A PR in a repository that account cannot read
   shows no label until `gh` is switched to one that can.
 - Needs-you rows no longer move to the top of the list. Their colour, the badge and Next waiting

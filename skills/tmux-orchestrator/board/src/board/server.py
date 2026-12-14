@@ -16,6 +16,7 @@ from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
+from . import shell
 from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_kind, load_or_create_token, origin_ok,
                    page_host, token_matches)
 from .checkpoint import WordCache
@@ -93,7 +94,7 @@ async def guard(request: web.Request, handler):
     # The cookie rides along on cross-site requests: anything that changes state, and the WebSocket, needs Origin.
     needs_origin = (request.method not in ("GET", "HEAD", "OPTIONS")
                     or request.headers.get("Upgrade", "").lower() == "websocket"
-                    or request.path == "/ws")
+                    or request.path in ("/ws", "/ws/shell"))
     if needs_origin and not origin_ok(request, port):
         return web.Response(status=403, text="bad origin")
     return await handler(request)
@@ -596,6 +597,90 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
+SHELL_SECONDS = 2.0  # how often an open shell panel hears about its tabs
+
+
+def _row_folder(app: web.Application, pane) -> str:
+    """Where a new shell starts: the folder of the conversation the page has open, else the home folder."""
+    row = openable_row(app[CTX].board, pane)
+    return row.cwd if row and os.path.isdir(row.cwd) else str(app[CTX].home)
+
+
+def _shell_error(message: str) -> str:
+    return json.dumps({"type": "shell-error", "message": message})
+
+
+async def _shell_watch(conn: Conn, seconds: float) -> None:
+    """Tell the page about its tabs when they change, and once when the last shell has exited."""
+    last = None
+    while True:
+        if conn.term is None or not conn.term.alive:
+            conn.post(json.dumps({"type": "shell-ended"}))
+            return
+        text = json.dumps({"type": "tabs", "tabs": await shell.tabs()})
+        if text != last:
+            last = text
+            conn.post(text)
+        await asyncio.sleep(seconds)
+
+
+async def on_shell_message(app: web.Application, conn: Conn, raw: str, state: SimpleNamespace) -> None:
+    try:
+        msg = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(msg, dict):
+        return
+    kind = msg.get("type")
+    if kind == "resize":
+        conn.resize(msg.get("cols"), msg.get("rows"))
+        return
+    try:
+        if kind == "start":  # also restarts it after the last shell exited
+            conn.resize(msg.get("cols"), msg.get("rows"))
+            if await shell.ensure_session(_row_folder(app, msg.get("pane"))):
+                log.info("shell session started")
+            await conn.ensure_term(shell.SESSION)
+        elif kind == "tab-new":
+            await shell.new_tab(_row_folder(app, msg.get("pane")))
+        elif kind == "tab-select":
+            await shell.select_tab(msg.get("id"))
+        else:
+            return
+    except (TermError, OSError) as e:
+        log.warning("shell %s failed: %s", kind, e if isinstance(e, TermError) else type(e).__name__)
+        conn.post(_shell_error(str(e) if isinstance(e, TermError) else "shell failed"))
+        return
+    if state.watch is not None:  # start it again: the page hears the new tabs at once
+        state.watch.cancel()
+        await asyncio.gather(state.watch, return_exceptions=True)
+    state.watch = asyncio.create_task(_shell_watch(conn, SHELL_SECONDS))
+
+
+async def shell_ws_handler(request: web.Request) -> web.WebSocketResponse:
+    """The shell panel's own socket: bytes both ways for its tmux client, text for its tabs."""
+    app = request.app
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+    conn = Conn(ws, request.transport)
+    state = SimpleNamespace(watch=None)
+    app[CTX].shells.add(conn)
+    try:
+        async for msg in ws:
+            if msg.type == WSMsgType.BINARY:
+                conn.write(msg.data)
+            elif msg.type == WSMsgType.TEXT:
+                await on_shell_message(app, conn, msg.data, state)
+            elif msg.type == WSMsgType.ERROR:
+                break
+    finally:
+        app[CTX].shells.discard(conn)
+        if state.watch is not None:
+            state.watch.cancel()
+        await _close_conn(app, conn)
+    return ws
+
+
 async def _close_conn(app: web.Application, conn: Conn) -> None:
     # aiohttp may cancel this handler when the page goes (handler_cancellation): the close must still finish
     closer = conn.close()
@@ -693,7 +778,8 @@ async def _stop(app: web.Application) -> None:
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    await asyncio.gather(*(_shut(app, c) for c in list(app[CTX].clients)), return_exceptions=True)
+    pages = [*app[CTX].clients, *app[CTX].shells]
+    await asyncio.gather(*(_shut(app, c) for c in pages), return_exceptions=True)
     await asyncio.gather(*list(app[CTX].closing), return_exceptions=True)  # pages that left just before
 
 
@@ -720,7 +806,7 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
                                claude_cmds=claude_cmds, jump_fn=jump_fn, order_path=order_path,
-                               home=home or Path.home(),
+                               home=home or Path.home(), shells=set(),
                                order=load_order(order_path) if order_path else [], pr_refresh=pr_refresh,
                                pr_seconds=pr_seconds, pr_task=None, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,
@@ -731,6 +817,7 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app.router.add_get("/api/board", api_board)
     app.router.add_get("/api/cookie", api_cookie)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/ws/shell", shell_ws_handler)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/resume", api_resume)
     for name in ("manifest.webmanifest", "sw.js", "offline.html"):

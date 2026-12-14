@@ -47,17 +47,21 @@
   term.onData((d) => sendBytes(encoder.encode(d)));
   term.onBinary((d) => sendBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
 
-  term.attachCustomKeyEventHandler((e) => {
-    if (e.ctrlKey && e.altKey && e.code === "KeyJ") {
-      if (e.type === "keydown") openNextWaiting();
-      return false;
+  // Board shortcuts, taken before either terminal sees the key: Ctrl+Alt+J next waiting, Ctrl+` the shell.
+  const isNextKey = (e) => e.ctrlKey && e.altKey && e.code === "KeyJ";
+  const isShellKey = (e) => e.ctrlKey && !e.altKey && !e.metaKey && e.code === "Backquote";
+  function boardKey(e) {
+    if (!isNextKey(e) && !isShellKey(e)) return true;
+    if (e.type === "keydown") {
+      if (isNextKey(e)) openNextWaiting(); else toggleShell();
     }
-    return true;
-  });
+    return false;
+  }
+  term.attachCustomKeyEventHandler(boardKey);
   window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey && e.altKey && e.code === "KeyJ") {
+    if ((isNextKey(e) || isShellKey(e)) && !e.target.closest(".xterm")) {  // inside a terminal, boardKey ran
       e.preventDefault();
-      openNextWaiting();
+      boardKey(e);
     }
   });
 
@@ -209,6 +213,151 @@
     localStorage.setItem("board.newProfile", $("new-profile").value);
     sendJson({ type: "new", name: $("new-name").value, folder: $("new-folder").value,
       profile: $("new-profile").value || "claude", prompt: $("new-prompt").value });
+  });
+
+  // --- shell panel: a second terminal on its own socket, for aws, tofu and the like. Its tmux session
+  // (board-shell) keeps running when the panel is hidden or the page closes. ---
+  const SHELLS = ["zsh", "bash", "sh", "fish", "-zsh", "-bash"];
+  const shellTerm = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: 5000,
+    fontFamily: "Menlo, Monaco, 'Courier New', monospace", theme: { background: "#000000" } });
+  const shellFit = new FitAddon.FitAddon();
+  shellTerm.loadAddon(shellFit);
+  shellTerm.attachCustomKeyEventHandler(boardKey);
+  let shellWs = null, shellOpen = false, shellMounted = false, shellEnded = false, shellTimer = null;
+
+  function shellNote(text, isError) {
+    $("shell-note").textContent = text || "";
+    $("shell-note").classList.toggle("err", !!isError);
+  }
+  function shellSend(obj) {
+    if (shellWs && shellWs.readyState === WebSocket.OPEN) shellWs.send(JSON.stringify(obj));
+  }
+  function shellSize() {
+    try { shellFit.fit(); } catch (e) { return null; }
+    const ok = Number.isInteger(shellTerm.cols) && Number.isInteger(shellTerm.rows) &&
+      shellTerm.cols > 0 && shellTerm.rows > 0;
+    return ok ? { cols: shellTerm.cols, rows: shellTerm.rows } : null;
+  }
+  function shellStart() {
+    shellEnded = false;
+    shellTerm.reset();
+    shellNote("");
+    shellSend({ type: "start", pane: lastPane, ...(shellSize() || {}) });
+  }
+  function shellConnect() {
+    if (shellWs || !shellOpen) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const sock = new WebSocket(`${proto}://${location.host}/ws/shell`);
+    shellWs = sock;
+    sock.binaryType = "arraybuffer";
+    sock.onopen = shellStart;
+    sock.onmessage = (ev) => {
+      if (typeof ev.data !== "string") {
+        shellTerm.write(new Uint8Array(ev.data));
+        return;
+      }
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.type === "tabs") {
+        renderShellTabs(Array.isArray(msg.tabs) ? msg.tabs : []);
+      } else if (msg.type === "shell-ended") {
+        shellEnded = true;
+        renderShellTabs([]);
+        shellNote("The last shell exited. Press Enter for a new one.", false);
+      } else if (msg.type === "shell-error") {
+        shellNote(String(msg.message || "shell error"), true);
+      }
+    };
+    sock.onclose = () => {
+      if (shellWs !== sock) return;
+      shellWs = null;
+      if (shellOpen) {
+        shellNote("Disconnected, retrying…", true);
+        setTimeout(shellConnect, 2000);
+      }
+    };
+    sock.onerror = () => { /* onclose follows */ };
+  }
+  function renderShellTabs(tabs) {
+    const box = $("shell-tabs");
+    box.replaceChildren();
+    for (const t of tabs) {
+      const running = SHELLS.includes(t.command) ? "" : ` · ${t.command}`;
+      const b = el("button", `shell-tab${t.active ? " active" : ""}`, `${basename(t.folder) || "/"}${running}`);
+      b.type = "button";
+      b.title = String(t.folder || "");
+      b.addEventListener("click", () => {
+        shellSend({ type: "tab-select", id: t.id });
+        shellTerm.focus();
+      });
+      box.appendChild(b);
+    }
+  }
+  const shellBytes = (bytes) => {
+    if (shellWs && shellWs.readyState === WebSocket.OPEN) shellWs.send(bytes);
+  };
+  shellTerm.onData((d) => {
+    if (shellEnded) {
+      if (d === "\r") shellStart();
+      return;
+    }
+    shellBytes(encoder.encode(d));
+  });
+  shellTerm.onBinary((d) => shellBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
+
+  function toggleShell(want) {
+    shellOpen = typeof want === "boolean" ? want : !shellOpen;
+    localStorage.setItem("board.shellOpen", shellOpen ? "1" : "");
+    $("shell-panel").hidden = !shellOpen;
+    $("shell-toggle").classList.toggle("on", shellOpen);
+    if (!shellOpen) {  // detach: the tmux session and whatever runs in it stay
+      const sock = shellWs;
+      shellWs = null;
+      if (sock) sock.close();
+      term.focus();
+      return;
+    }
+    if (!shellMounted) {
+      shellMounted = true;
+      shellTerm.open($("shell-term"));
+      new ResizeObserver(() => {
+        clearTimeout(shellTimer);
+        shellTimer = setTimeout(() => {
+          const size = shellOpen && shellSize();
+          if (size) shellSend({ type: "resize", ...size });
+        }, 80);
+      }).observe($("shell-term"));
+    }
+    shellConnect();
+    shellTerm.focus();
+  }
+  $("shell-toggle").addEventListener("click", () => toggleShell());
+  $("shell-hide").addEventListener("click", () => toggleShell(false));
+  $("shell-add").addEventListener("click", () => {
+    shellNote("");
+    shellSend({ type: "tab-new", pane: lastPane });
+    shellTerm.focus();
+  });
+
+  // drag the grip to resize; the height is remembered
+  const savedH = parseInt(localStorage.getItem("board.shellH") || "", 10);
+  if (savedH > 0) $("shell-panel").style.setProperty("--shell-h", `${savedH}px`);
+  $("shell-grip").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const grip = $("shell-grip"), main = $("main");
+    grip.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const box = main.getBoundingClientRect();
+      const h = Math.round(Math.min(box.height - 80, Math.max(90, box.bottom - ev.clientY)));
+      $("shell-panel").style.setProperty("--shell-h", `${h}px`);
+      localStorage.setItem("board.shellH", String(h));
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
   });
 
   function resume(sessionId) {
@@ -420,4 +569,5 @@
 
   render();
   connect();
+  if (localStorage.getItem("board.shellOpen")) toggleShell(true);
 })();
