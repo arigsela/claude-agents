@@ -55,6 +55,9 @@ def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | 
                 out[sid] = word
         return out
 
+    def read_asking() -> set[str]:
+        return {sid for sid, path in paths.items() if path and words.asks(path)}
+
     def read_prs() -> dict[str, list[dict]]:
         prstatus.begin_round()
         out = {}
@@ -73,9 +76,10 @@ def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | 
         return out
 
     word_map = _safe("words", read_words, {})
+    asking = _safe("asking", read_asking, set())
     timer_map = _safe("schedule", read_timers, {}) if schedule else {}
     pr_map = _safe("prs", read_prs, {}) if prlinks and prstatus else {}
-    board = build_board(live, panes, states, word_map, ended, cmds, prs=pr_map, timers=timer_map)
+    board = build_board(live, panes, states, word_map, ended, cmds, prs=pr_map, timers=timer_map, asking=asking)
     if usage is not None:
         ts = int(now.timestamp())
         if live_or_none is not None:

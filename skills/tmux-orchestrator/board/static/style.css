@@ -98,11 +98,15 @@ button:hover { border-color: var(--dim); }
 .s-done .dot::after { content: "\2713"; position: absolute; inset: 0; color: #fff; font-size: 8px; font-weight: 700;
   line-height: 10px; text-align: center; }
 .s-working .dot { background: var(--yellow); }
-.s-waiting-agents .dot, .s-waiting-orchestrator .dot { background: var(--dim-green); }
+.s-waiting-orchestrator .dot { background: var(--dim-green); }
+/* Waiting on its agents: a hollow ring, so it never reads as the solid green of "your turn" */
+.s-waiting-agents .dot { background: none; border: 2px solid var(--grey); }
 .s-ended .dot { background: var(--grey); }
 .s-needs-you .name { color: var(--red); }
 .s-asks-you .name { color: var(--orange); }
-.s-waiting-agents .name, .s-waiting-orchestrator .name { color: var(--dim-green); }
+.s-waiting-orchestrator .name { color: var(--dim-green); }
+.s-waiting-agents .name { color: var(--dim); }
+.chip.busy { background: none; border: 1px solid var(--line); color: var(--yellow); white-space: nowrap; }
 .s-ended .name { color: var(--grey); }
 .body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

@@ -518,3 +518,17 @@ mostly under the conversation above it (a negative margin put it behind a positi
 be grabbed. It is now a 9px bar with a handle mark that lights up on hover and while dragged. A double-click
 returns the panel to its default height.
 
+## Waiting on its agents, and Ended today (Ari, 2026-12-14)
+
+- Ari could not tell an orchestrator that wants him from one that only waits for its worker: both were green
+  unless the orchestrator wrote `WAITING`, and most do not. The board now works it out: an idle orchestrator with
+  no status word and at least one working agent is `waiting-agents`. A status word still decides when there is
+  one. If its last reply ends with a question mark it stays your turn, so a question is not hidden; the transcript
+  reader returns that as a yes or no next to the status word, never the text.
+- `waiting-agents` is drawn as a hollow grey ring with a note of how many agents are working, not dim green, which
+  read too close to green. It does not count in the badge or Next waiting.
+- Risk accepted: a question asked without a question mark, while an agent works, shows as waiting until the
+  agent stops.
+- Ended today lists orchestrators only. Ended agents are still matched to their dead panes for the row's resume
+  command.
+

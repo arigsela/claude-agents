@@ -2,8 +2,8 @@ import json
 from dataclasses import fields
 
 from board.ended import Ended
-from board.model import (ROW_KEYS, Row, Seen, State, badge, board_state, build_board, outside_state, state_requests,
-                         to_json, with_word)
+from board.model import (ROW_KEYS, Row, Seen, State, badge, board_state, build_board, counts, outside_state,
+                         state_requests, to_json, with_word)
 from board.sessions import LiveSession
 from board.tmuxdata import Pane
 
@@ -78,6 +78,26 @@ def test_orchestrator_word_sets_its_row_state():
     assert row_by_name(b, "orch-a").state is State.WORKING
     b = build_board(lv, panes, {"%1": "permission", "%2": "idle"}, {"s1": "DONE"}, [], CMDS)
     assert row_by_name(b, "orch-a").state is State.NEEDS_YOU
+
+
+def test_idle_orchestrator_with_a_working_agent_waits_on_its_agents():
+    panes, lv = _two()
+    states = {"%1": "idle", "%2": "working"}
+    b = build_board(lv, panes, states, {}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.WAITING_AGENTS   # no status word needed
+    assert row_by_name(b, "agent1").state is State.WORKING
+    assert badge(b, Seen()) == 0 and counts(b)["needs"] == 0        # nothing here is for the person yet
+    b = build_board(lv, panes, states, {}, [], CMDS, asking={"s1"})  # its last reply ends with a question
+    assert row_by_name(b, "orch-a").state is State.YOUR_TURN
+    for word, st in (("NEEDS_YES", State.ASKS_YOU), ("DONE", State.DONE), ("WAITING", State.WAITING_AGENTS)):
+        b = build_board(lv, panes, states, {"s1": word}, [], CMDS)
+        assert row_by_name(b, "orch-a").state is st                  # a status word still decides
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.YOUR_TURN         # its agents stopped: it is yours
+    b = build_board(lv, panes, {"%1": "permission", "%2": "working"}, {}, [], CMDS)
+    assert row_by_name(b, "orch-a").state is State.NEEDS_YOU
+    b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {}, [], CMDS, asking={"s2"})
+    assert row_by_name(b, "orch-a").state is State.WAITING_AGENTS    # an agent's question is not the orchestrator's
 
 
 def test_outside_row_word_sets_its_state():
@@ -225,7 +245,7 @@ def test_unrelated_tmux_sessions_stay_hidden():
           ended("sa", "orch-a-agent1", role="agent", cwd="/w/a")]  # agents never make a session show
     b = build_board([], panes, {}, {}, es, CMDS)
     assert b.groups == []
-    assert [e.session_id for e in b.ended] == ["sc", "sa"]
+    assert [e.session_id for e in b.ended] == ["sc"]  # Ended today lists orchestrators only
 
 
 def test_state_requests_cover_every_row_pane():

@@ -246,15 +246,19 @@ The dot by each name (hover it for the meaning):
 |---|---|
 | Red | A permission, trust or question prompt waits in the terminal |
 | Orange | Its last reply starts `NEEDS_YES`, `NEEDS_CONTEXT` or `BLOCKED`: it asks you something |
-| Green | Its turn ended, with no status word |
+| Green | Its turn ended and nothing of its own is running: it is yours |
 | Blue with a check | Its last reply starts `DONE` |
 | Yellow | Working |
-| Dim green | Waiting: an agent on its orchestrator, or an orchestrator whose last reply starts `WAITING` |
+| Hollow grey ring | An orchestrator waiting on its agents: one of them is working, or its last reply starts `WAITING` |
+| Dim green | An agent waiting on its orchestrator |
 | Grey | Ended |
 
 Red and orange rows always count in the Dock badge. Green and blue ones count until you open them.
-Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One started
-before that rule reads as green.
+Orchestrators start each reply with a status word (`SKILL.md`, "Ending a turn"). One that writes
+none is still told apart: while any of its agents is working it shows the hollow ring and a note
+such as "2 agents working", unless its last reply ends with a question, which keeps it green.
+
+Ended today lists orchestrators only. An agent that ended is restarted from its orchestrator.
 
 The top bar shows plan usage per profile: the weekly limit, and the 5-hour one when Claude Code
 reports it. Each shows how much is left, a bar with a tick for how much of the week (or 5 hours)

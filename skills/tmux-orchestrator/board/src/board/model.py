@@ -16,7 +16,7 @@ class State(str, Enum):  # most urgent first (the list itself keeps start order)
     YOUR_TURN = "your-turn"
     DONE = "done"                      # idle, and its last reply starts DONE
     WORKING = "working"
-    WAITING_AGENTS = "waiting-agents"  # idle, and its last reply starts WAITING: its agents are still at work
+    WAITING_AGENTS = "waiting-agents"  # idle, and its agents are still at work, or its last reply starts WAITING
     WAITING_ORCH = "waiting-orchestrator"
     ENDED = "ended"
 
@@ -172,9 +172,13 @@ def build_board(
     claude_cmds: dict[str, str],
     prs: dict[str, list[dict]] | None = None,
     timers: dict[str, list[dict]] | None = None,
+    asking: set[str] | None = None,
 ) -> Board:
+    """asking: sessions whose last reply ends with a question. Such an orchestrator stays your turn while its
+    agents work; any other idle one with a working agent is waiting on them, status word or not."""
     prs = prs or {}
     timers = timers or {}
+    asking = asking or set()
     by_id = {p.pane_id: p for p in panes}
     live_by_pane = {s.pane_id: s for s in live if s.pane_id in by_id}
     outside_live = [s for s in live if s.pane_id not in by_id]
@@ -225,6 +229,9 @@ def build_board(
             rows.append(row)
         head = next(r for r in rows if r.pane == root.pane_id)
         rest = [r for r in rows if r is not head]  # pane order, from _by_session
+        if (head.state is State.YOUR_TURN and head.session_id not in asking
+                and any(r.state is State.WORKING for r in rest)):
+            head.state = State.WAITING_AGENTS  # it stopped to let them work: nothing here is for the person yet
         groups.append(Group(sess, "tmux", [head, *rest]))
 
     if outside_live:
@@ -242,7 +249,9 @@ def build_board(
     for p in panes:
         created[p.session] = min(created.get(p.session, p.created), p.created)
     groups.sort(key=lambda g: _group_key(g, created))
-    return Board(groups, unused)
+    # Ended today lists orchestrators only. An agent that ended is resumed from its orchestrator, and a dead
+    # agent pane still gets its resume command above.
+    return Board(groups, [e for e in unused if e.role == "orchestrator"])
 
 
 class Seen:
