@@ -98,6 +98,27 @@ def test_collect_survives_sessions_ended_and_words_failures(wired, monkeypatch, 
     assert list(_keys(b)) == ["orch-a"] and b.ended == []  # tmux panes still show, as ended
 
 
+def test_collect_prs_and_usage_flow_into_the_board(wired, monkeypatch, tmp_path):
+    from board.prs import PrLinkCache, PrStatus, PrStatusCache
+    from board.usage import UsageStore
+    t = tmp_path / "t.jsonl"
+    t.write_text(json.dumps({"type": "pr-link", "prUrl": "https://github.com/a/b/pull/7", "prRepository": "a/b",
+                             "prNumber": 7}) + "\n")
+    monkeypatch.setattr(C, "find_transcript", lambda home, sid: t if sid == "s2" else None)
+    status = PrStatusCache(run=lambda *a, **k: None)
+    status._status["https://github.com/a/b/pull/7"] = (PrStatus("OPEN", False, "pending"), 0.0)
+    ipc = tmp_path / "ipc"
+    ipc.mkdir()
+    (ipc / "shared.json").write_text(json.dumps({"session_id": "s1", "rate_limits": {
+        "seven_day": {"used_percentage": 30, "resets_at": int(NOW.timestamp()) + 99}}}))
+    usage = UsageStore(tmp_path / "usage.json", ipc)
+    b = C.collect(tmp_path, NOW, WordCache(), prlinks=PrLinkCache(), prstatus=status, usage=usage)
+    agent = next(r for g in b.groups for r in g.rows if r.name == "agent1")
+    assert agent.prs == [{"url": "https://github.com/a/b/pull/7", "repo": "a/b", "number": 7, "state": "ready",
+                          "checks": "pending"}]
+    assert b.usage["claude"]["seven_day"]["used"] == 30
+
+
 def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
     t = tmp_path / "t.jsonl"
     t.write_text(json.dumps({"type": "assistant"}) + "\n")
@@ -172,8 +193,8 @@ def test_collect_tmux_claude_root_at_trust_dialog_needs_you(isolated_tmux, monke
     _wait_for(t, pane_b, lambda t, p: "trust" in t.run("capture-pane", "-p", "-t", p))
 
     b = C.collect(home, NOW, WordCache())
-    assert [g.key for g in b.groups] == ["orch-b", "orch-a"]  # the prompt sorts first
-    assert [(r.pane, r.state) for g in b.groups for r in g.rows] == [(pane_b, State.NEEDS_YOU), (pane_a, State.ENDED)]
+    assert sorted(g.key for g in b.groups) == ["orch-a", "orch-b"]  # start order: a state never moves a group
+    assert {(r.pane, r.state) for g in b.groups for r in g.rows} == {(pane_b, State.NEEDS_YOU), (pane_a, State.ENDED)}
 
     t.run("respawn-pane", "-k", "-t", pane_b, "/bin/sh")  # the same session, back at a plain shell
     _wait_for(t, pane_b, at_shell)

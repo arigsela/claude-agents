@@ -29,6 +29,9 @@
   let attempt = 0;
   let lastPane = null;
   let resizeTimer = null;
+  let dragged = null;        // the group element being dragged; renders wait until it drops
+  let pendingRender = false;
+  const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
   // --- terminal ---
   const term = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: 5000,
@@ -168,6 +171,115 @@
   }
 
   // --- rendering ---
+  // Active PRs only: the server sends those gh read as open and not a draft.
+  function prChip(all) {
+    const shown = all.filter((p) => p.state === "ready" && PR_URL.test(p.url));
+    if (!shown.length) return null;
+    const checks = shown.map((p) => p.checks);
+    const cls = checks.includes("fail") ? "pr-fail" : checks.includes("pending") ? "pr-pending" : "pr-ready";
+    const chip = el("span", `chip pr ${cls}`, shown.length === 1 ? `PR #${shown[0].number}` : `${shown.length} PRs`);
+    chip.title = shown.map((p) => `${p.repo}#${p.number}: checks ${p.checks || "none"}`).join("\n") +
+      "\nClick to open" + (shown.length > 1 ? " the first" : "");
+    chip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.open(shown[0].url, "_blank", "noopener");
+    });
+    return chip;
+  }
+
+  const when = (epoch) => new Date(epoch * 1000).toLocaleString([],
+    { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
+
+  // "2d 6h", "3h 20m", "12m"
+  function span(secs) {
+    const m = Math.max(0, Math.round(secs / 60)), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${m % 60}m` : `${m}m`;
+  }
+
+  // One limit window: what is left, a bar with a tick for how much of the window has gone by, and the reset.
+  const WINDOWS = [["seven_day", "Week", 7 * 86400], ["five_hour", "5h", 5 * 3600]];
+  function windowEl(w, label, length) {
+    const now = Date.now() / 1000;
+    const gone = Math.min(100, Math.max(0, Math.round(100 * (1 - (w.resets_at - now) / length))));
+    const ahead = w.used > gone + 5;  // using it faster than the window passes
+    const cls = w.used >= 95 ? "u-high" : w.used >= 80 || ahead ? "u-warn" : null;
+    const item = el("span", "u-win");
+    item.appendChild(el("span", "u-label", label));
+    const bar = el("span", "u-bar");
+    const fill = el("span", `u-fill ${cls || ""}`);
+    fill.style.width = `${w.used}%`;
+    const tick = el("span", "u-tick");
+    tick.style.left = `${gone}%`;
+    bar.append(fill, tick);
+    item.append(bar, el("span", cls, `${100 - w.used}% left`),
+      el("span", "u-dim", `resets ${when(w.resets_at)} (in ${span(w.resets_at - now)})`));
+    item.title = `${w.used}% used, ${gone}% of the ${label === "Week" ? "week" : "5 hours"} gone` +
+      (ahead ? ": using it faster than time passes" : "") +
+      `.\nAll models together: Claude Code reports no per-model figure, so there is none for Fable alone.` +
+      `\nLast reported ${when(w.seen)}.`;
+    return item;
+  }
+
+  function renderTop() {
+    const usage = board.usage || {};
+    const u = $("usage");
+    u.replaceChildren();
+    for (const prof of Object.keys(usage).sort()) {
+      const item = el("span", "u-item");
+      item.appendChild(el("span", "u-prof", prof === "claude" ? "Claude" : prof));
+      for (const [name, label, length] of WINDOWS) {
+        if (usage[prof][name]) item.appendChild(windowEl(usage[prof][name], label, length));
+      }
+      u.appendChild(item);
+    }
+    if (!u.childElementCount) {
+      const s = el("span", null, "Plan usage: no data yet");
+      s.title = "It comes from Claude Code's status line, through the claude-console handler";
+      u.appendChild(s);
+    }
+    const c = board.counts || {};
+    const counts = $("counts");
+    counts.replaceChildren(
+      el("span", c.needs ? "c-needs" : null, `${c.needs || 0} need you`),
+      el("span", null, `${c.working || 0} working`),
+      el("span", c.done ? "c-done" : null, `${c.done || 0} done`),
+      el("span", c.prs ? "c-prs" : null, `${c.prs || 0} ${c.prs === 1 ? "PR" : "PRs"} ready`));
+    $("auto-order").hidden = !(board.order || []).length;
+  }
+
+  setInterval(() => { if (!dragged) renderTop(); }, 60000);  // keeps "resets in" current between pushes
+
+  // --- drag a group up or down; the server keeps the order ---
+  function groupKeys() {
+    return Array.from($("groups").children, (c) => c.dataset.key);
+  }
+  function addDrag(wrap) {
+    wrap.draggable = true;
+    wrap.addEventListener("dragstart", (e) => {
+      dragged = wrap;
+      wrap.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", wrap.dataset.key);
+    });
+    wrap.addEventListener("dragover", (e) => {
+      if (!dragged || dragged === wrap) return;
+      e.preventDefault();
+      const box = wrap.getBoundingClientRect();
+      const after = e.clientY > box.top + box.height / 2;
+      $("groups").insertBefore(dragged, after ? wrap.nextSibling : wrap);
+    });
+    wrap.addEventListener("drop", (e) => e.preventDefault());
+    wrap.addEventListener("dragend", () => {
+      const before = (board.groups || []).map((g) => g.key);
+      const after = groupKeys();
+      wrap.classList.remove("dragging");
+      dragged = null;
+      if (after.join("\n") !== before.join("\n")) sendJson({ type: "order", keys: after });
+      if (pendingRender) render();
+    });
+  }
+  $("auto-order").addEventListener("click", () => sendJson({ type: "order", keys: [] }));
+
   function rowEl(r) {
     const d = el("div", `row s-${r.state}${r.unseen ? " unseen" : ""}${r.role === "agent" ? " agent" : ""}${r.pane && r.pane === lastPane ? " selected" : ""}`);
     d.title = r.title || r.name || "";
@@ -180,6 +292,8 @@
     if (r.since) body.appendChild(el("span", "since", r.since));
     if (r.word) body.appendChild(el("span", "chip word", r.word));
     if (r.profile && r.profile !== "claude") body.appendChild(el("span", "chip profile", r.profile));
+    const chip = prChip(r.prs || []);
+    if (chip) body.appendChild(chip);
     d.appendChild(body);
     if (r.resume_button && r.session_id) {
       const b = el("button", null, "Resume");
@@ -213,11 +327,21 @@
   }
 
   function render() {
+    if (dragged) {
+      pendingRender = true;
+      return;
+    }
+    pendingRender = false;
+    renderTop();
     const groups = $("groups");
     groups.replaceChildren();
     for (const g of board.groups || []) {
-      groups.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
-      for (const r of g.rows) groups.appendChild(rowEl(r));
+      const wrap = el("div", "group");
+      wrap.dataset.key = g.key;
+      wrap.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
+      for (const r of g.rows) wrap.appendChild(rowEl(r));
+      addDrag(wrap);
+      groups.appendChild(wrap);
     }
     const ended = $("ended");
     ended.replaceChildren();

@@ -7,7 +7,7 @@ from .config import SCRIPTS_DIR
 
 _FIELDS = ["#{pane_id}", "#{session_name}", "#{window_id}", "#{window_index}", "#{pane_index}",
            "#{@agent}", "#{@state}", "#{@from}", "#{@since}", "#{pane_title}", "#{pane_dead}",
-           "#{pane_current_command}", "#{pane_current_path}", "#{@tmux_claude}"]
+           "#{pane_current_command}", "#{pane_current_path}", "#{@tmux_claude}", "#{session_created}"]
 _FMT = "\t".join(_FIELDS)
 TIMEOUT = 10  # seconds for one tmux or pane-state.sh call: a hung tmux must not stall the poll
 
@@ -34,6 +34,7 @@ class Pane:
     command: str
     path: str
     tmux_claude: bool = False  # the session option tmux-claude sets on the sessions it creates
+    created: int = 0  # when its tmux session started (epoch seconds): the board's list order
 
 
 def list_panes() -> list[Pane]:
@@ -50,7 +51,8 @@ def list_panes() -> list[Pane]:
         if len(f) != len(_FIELDS):
             continue
         panes.append(Pane(f[0], f[1], f[2], int(f[3]), int(f[4]), f[5] or None, f[6] or None,
-                          f[7] or None, f[8] or None, f[9], f[10] == "1", f[11], f[12], f[13] == "1"))
+                          f[7] or None, f[8] or None, f[9], f[10] == "1", f[11], f[12], f[13] == "1",
+                          int(f[14]) if f[14].isdigit() else 0))
     return panes
 
 

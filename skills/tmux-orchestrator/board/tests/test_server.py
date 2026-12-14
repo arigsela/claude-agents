@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import shutil
 import socket
@@ -188,7 +189,7 @@ async def test_bad_token_403_no_echo(client):
 async def test_api_board_cookie_no_store(client):
     r = await client.get("/api/board", headers=cookie(client))
     assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
-    assert set(await r.json()) == {"groups", "ended", "badge"}
+    assert set(await r.json()) == {"groups", "ended", "badge", "usage", "counts", "order"}
 
 
 async def test_api_board_has_no_text_fields(client, source):
@@ -938,3 +939,46 @@ async def test_ws_jump_unexpected_failure_is_generic(make_client, source):
     await ws.send_json({"type": "jump", "key": "pid:123"})
     assert await next_msg(ws, "error") == {"type": "error", "message": "jump failed"}
     await ws.close()
+
+
+async def test_ws_order_saves_reorders_and_resets(make_client, source, tmp_path):
+    path = tmp_path / "order.json"
+    c = await make_client(order_path=path)
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow("%5", "orch-a")]),
+                                 Group("orch-b", "tmux", [mkrow("%6", "orch-b")])], ended=[])
+    await asyncio.sleep(0.2)
+    ws = await connect(c)
+    await ws.send_json({"type": "order", "keys": ["orch-b", "orch-a"]})
+    while True:
+        b = (await next_msg(ws, "board"))["board"]
+        if b["order"] == ["orch-b", "orch-a"]:
+            break
+    assert [g["key"] for g in b["groups"]] == ["orch-b", "orch-a"]
+    assert json.loads(path.read_text()) == ["orch-b", "orch-a"]
+    r = await c.get("/api/board", headers=BEARER)
+    assert [g["key"] for g in (await r.json())["groups"]] == ["orch-b", "orch-a"]
+    await ws.send_json({"type": "order", "keys": "nope"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "bad order"}
+    await ws.send_json({"type": "order", "keys": []})
+    while True:
+        b = (await next_msg(ws, "board"))["board"]
+        if b["order"] == []:
+            break
+    assert [g["key"] for g in b["groups"]] == ["orch-a", "orch-b"]
+    await ws.close()
+    c2 = await make_client(order_path=path)  # a restart reads the saved order
+    assert c2.app[CTX].order == []
+
+
+async def test_saved_order_loads_at_start(make_client, tmp_path):
+    path = tmp_path / "order.json"
+    path.write_text(json.dumps(["x", "y"]))
+    c = await make_client(order_path=path)
+    assert c.app[CTX].order == ["x", "y"]
+
+
+async def test_pr_loop_runs_the_refresh(make_client):
+    calls = []
+    c = await make_client(pr_refresh=lambda: calls.append(1) or 0, pr_seconds=0.05)
+    await until(lambda: len(calls) >= 2)
+    assert c.app[CTX].pr_task is not None

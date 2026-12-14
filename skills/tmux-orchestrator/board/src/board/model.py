@@ -1,15 +1,16 @@
 """Pure model: states, the orchestrator tree, order, badge and JSON. No I/O."""
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
 
 from .ended import Ended, agent_command, orchestrator_command, tmux_safe_name
+from .order import apply_order
 from .sessions import LiveSession
 from .tmuxdata import Pane
 
 
-class State(str, Enum):  # in sort order
+class State(str, Enum):  # most urgent first (the list itself keeps start order)
     NEEDS_YOU = "needs-you"
     ASKS_YOU = "asks-you"              # idle, and its last reply starts NEEDS_YES, NEEDS_CONTEXT or BLOCKED
     YOUR_TURN = "your-turn"
@@ -20,7 +21,6 @@ class State(str, Enum):  # in sort order
     ENDED = "ended"
 
 
-_RANK = {s: i for i, s in enumerate(State)}
 PROMPTS = ("trust", "permission", "question")  # pane states that only Ari may answer
 
 
@@ -73,12 +73,13 @@ class Row:
     resume_command: str | None
     resume_button: bool
     session_id: str | None
+    prs: list[dict] = field(default_factory=list)  # PRs it opened, from prs.row_prs: URL, repo, number, states
 
 
-# Fixed on purpose: names, states, times and words only. Adding a Row field must be a deliberate edit here.
+# Fixed on purpose: names, states, times, words and PR numbers only. Adding a Row field must be a deliberate edit here.
 ROW_KEYS = frozenset({
     "key", "name", "title", "cwd", "profile", "role", "state", "since", "word",
-    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "unseen",
+    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "prs", "unseen",
 })
 
 
@@ -93,6 +94,7 @@ class Group:
 class Board:
     groups: list[Group]
     ended: list[Ended]
+    usage: dict = field(default_factory=dict)  # usage.UsageStore.snapshot(): plan usage per profile
 
 
 def live_title(s: LiveSession) -> str:
@@ -103,19 +105,10 @@ def _hhmm(ms: int) -> str | None:
     return datetime.fromtimestamp(ms / 1000).strftime("%H:%M") if ms else None
 
 
-def _since_key(since: str | None) -> tuple[bool, str]:
-    return (since is None, since or "")
-
-
-def _row_key(r: Row) -> tuple:
-    return (_RANK[r.state], *_since_key(r.since))
-
-
-def _group_key(g: Group) -> tuple:
-    top = min(_RANK[r.state] for r in g.rows)
-    sinces = [r.since for r in g.rows if _RANK[r.state] == top]
-    oldest = min(sinces, key=_since_key)
-    return (top, *_since_key(oldest), g.key)
+def _group_key(g: Group, created: dict[str, int]) -> tuple:
+    """Stable on purpose: tmux sessions in the order they started, then the outside group. A state change
+    recolours a row's dot and never moves it."""
+    return (g.kind == "outside", created.get(g.key, 0), g.key)
 
 
 def _pick_root(panes: list[Pane], live_ids: set[str]) -> Pane:
@@ -175,7 +168,9 @@ def build_board(
     words: dict[str, str],
     ended: list[Ended],
     claude_cmds: dict[str, str],
+    prs: dict[str, list[dict]] | None = None,
 ) -> Board:
+    prs = prs or {}
     by_id = {p.pane_id: p for p in panes}
     live_by_pane = {s.pane_id: s for s in live if s.pane_id in by_id}
     outside_live = [s for s in live if s.pane_id not in by_id]
@@ -213,7 +208,7 @@ def build_board(
             state = with_word(board_state(ps, p.from_, role), word)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
                       p.since, word, p.pane_id, sess, True,
-                      None, False, s.session_id if s else None)
+                      None, False, s.session_id if s else None, list(prs.get(s.session_id, [])) if s else [])
             if not s and state is State.ENDED:  # a pane at a prompt runs Claude: nothing to resume
                 e = _match_ended(unused, title, sess, role)
                 if e:
@@ -224,21 +219,23 @@ def build_board(
                                           else agent_command(e, cmd(e.profile), root.pane_id, name))
             rows.append(row)
         head = next(r for r in rows if r.pane == root.pane_id)
-        rest = sorted((r for r in rows if r is not head), key=lambda r: (*_row_key(r), r.name))
+        rest = [r for r in rows if r is not head]  # pane order, from _by_session
         groups.append(Group(sess, "tmux", [head, *rest]))
 
     if outside_live:
         orows = []
-        for s in outside_live:
+        for s in sorted(outside_live, key=lambda s: s.pid):  # roughly the order they started
             t, word = live_title(s), words.get(s.session_id)
             state = with_word(outside_state(s.status), word)
             orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", state,
                              _hhmm(s.status_updated_ms), word, None, None, False,
-                             None, False, s.session_id))
-        orows.sort(key=lambda r: (*_row_key(r), r.name))
+                             None, False, s.session_id, list(prs.get(s.session_id, []))))
         groups.append(Group("outside", "outside", orows))
 
-    groups.sort(key=_group_key)
+    created = {}
+    for p in panes:
+        created[p.session] = min(created.get(p.session, p.created), p.created)
+    groups.sort(key=lambda g: _group_key(g, created))
     return Board(groups, unused)
 
 
@@ -271,15 +268,29 @@ def badge(board: Board, seen: Seen) -> int:
     return n
 
 
-def to_json(board: Board, seen: Seen) -> dict:
+def counts(board: Board) -> dict:
+    rows = [r for g in board.groups for r in g.rows]
+    return {
+        "needs": sum(r.state in (State.NEEDS_YOU, State.ASKS_YOU) for r in rows),
+        "working": sum(r.state is State.WORKING for r in rows),
+        "done": sum(r.state is State.DONE for r in rows),
+        "prs": sum(p.get("state") == "ready" for r in rows for p in r.prs),
+    }
+
+
+def to_json(board: Board, seen: Seen, order: list[str] | None = None) -> dict:
     def row(r: Row) -> dict:
         d = asdict(r)
         d["state"] = r.state.value
         d["unseen"] = seen.unseen(r)
         return d
 
+    groups = apply_order(board.groups, order) if order else board.groups
     return {
-        "groups": [{"key": g.key, "kind": g.kind, "rows": [row(r) for r in g.rows]} for g in board.groups],
+        "groups": [{"key": g.key, "kind": g.kind, "rows": [row(r) for r in g.rows]} for g in groups],
         "ended": [asdict(e) for e in board.ended],
         "badge": badge(board, seen),
+        "usage": board.usage,
+        "counts": counts(board),
+        "order": list(order or []),
     }

@@ -24,8 +24,11 @@ from .config import DEFAULT_PORT, profiles, state_dir
 from .ended import tmux_safe_name
 from .jump import JumpError, jump
 from .model import Board, Row, Seen, to_json
+from .order import clean_keys, load_order, save_order
+from .prs import PrLinkCache, PrStatusCache
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
 from .term import PANE_RE, TermError, TmuxClient
+from .usage import UsageStore
 
 log = logging.getLogger("board")
 
@@ -40,6 +43,7 @@ OPEN_WAIT = 8.0        # seconds /api/open waits for a new session to appear (bo
 MAX_COLS = MAX_ROWS = 1000
 PENDING_FOCUS_TTL = 60.0  # seconds a focus from /api/open waits for a page to connect
 COOKIE_MARGIN = 3600.0    # seconds of life a cookie must have left for board.sh to count on it
+PR_SECONDS = 15.0  # seconds between PR status rounds; each PR is looked up at most every prs.TTL
 OUTSIDE_KEY_RE = re.compile(r"pid:(\d{1,10})")  # an outside row's key
 _clock = time.monotonic
 _wall = time.time         # cookie ages: wall time, which counts the time the Mac slept
@@ -160,7 +164,7 @@ def snapshot(app: web.Application) -> str | None:
     board = app[CTX].board
     if board is None:
         return None
-    return json.dumps({"type": "board", "board": to_json(board, app[CTX].seen)}, sort_keys=True)
+    return json.dumps({"type": "board", "board": to_json(board, app[CTX].seen, app[CTX].order)}, sort_keys=True)
 
 
 async def api_board(request: web.Request) -> web.Response:
@@ -173,7 +177,7 @@ async def api_board(request: web.Request) -> web.Response:
             log.warning("collect failed: %s", type(e).__name__)
             return web.json_response({"error": "unavailable"}, status=503, headers=NO_STORE)
         app[CTX].board = board
-    return web.json_response(to_json(board, app[CTX].seen), headers=NO_STORE,
+    return web.json_response(to_json(board, app[CTX].seen, app[CTX].order), headers=NO_STORE,
                              dumps=lambda o: json.dumps(o, sort_keys=True))
 
 
@@ -474,6 +478,22 @@ async def page_jump(app: web.Application, conn: Conn, key) -> None:
     conn.post(_note(note))
 
 
+async def page_order(app: web.Application, conn: Conn, keys) -> None:
+    ctx = app[CTX]
+    cleaned = clean_keys(keys)
+    if cleaned is None:
+        conn.post(_error("bad order"))
+        return
+    if ctx.order_path is not None:  # saved before it shows, so a page never sees an order the file lacks
+        try:
+            await asyncio.to_thread(save_order, ctx.order_path, cleaned)
+        except OSError as e:
+            log.warning("order not saved: %s", type(e).__name__)
+    ctx.order = cleaned
+    log.info("order set: %d groups", len(cleaned))
+    await push_board(app)
+
+
 async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
     try:
         msg = json.loads(raw)
@@ -490,6 +510,8 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         await page_resume(app, conn, msg.get("session_id"))
     elif kind == "jump":
         await page_jump(app, conn, msg.get("key"))
+    elif kind == "order":
+        await page_order(app, conn, msg.get("keys"))
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -589,8 +611,22 @@ async def poll_loop(app: web.Application) -> None:
         await asyncio.sleep(app[CTX].poll_seconds)
 
 
+async def pr_loop(app: web.Application) -> None:
+    """Look up PR states off the poll path: gh can take seconds per PR."""
+    while True:
+        try:
+            await asyncio.to_thread(app[CTX].pr_refresh)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - the loop must survive anything
+            log.warning("pr refresh failed: %s", type(e).__name__)
+        await asyncio.sleep(app[CTX].pr_seconds)
+
+
 async def on_startup(app: web.Application) -> None:
     app[CTX].poller = asyncio.create_task(poll_loop(app))
+    if app[CTX].pr_refresh is not None:
+        app[CTX].pr_task = asyncio.create_task(pr_loop(app))
 
 
 async def _shut(app: web.Application, conn: Conn) -> None:
@@ -599,10 +635,10 @@ async def _shut(app: web.Application, conn: Conn) -> None:
 
 
 async def _stop(app: web.Application) -> None:
-    poller = app[CTX].poller
-    if poller is not None:
-        poller.cancel()
-        await asyncio.gather(poller, return_exceptions=True)
+    for task in (app[CTX].poller, app[CTX].pr_task):
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     await asyncio.gather(*(_shut(app, c) for c in list(app[CTX].clients)), return_exceptions=True)
     await asyncio.gather(*list(app[CTX].closing), return_exceptions=True)  # pages that left just before
 
@@ -621,12 +657,16 @@ def _profile_cmds() -> dict[str, str]:
 
 def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_seconds: float = 2.0,
              claude_cmds: Callable[[], dict[str, str]] = _profile_cmds,
-             jump_fn: Callable[[int, str], str] = jump) -> web.Application:
+             jump_fn: Callable[[int, str], str] = jump, order_path: Path | None = None,
+             pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS) -> web.Application:
     """claude_cmds maps profile name to its claude command; resume uses it. jump_fn brings an outside row's
-    terminal forward. Tests pass fakes for both."""
+    terminal forward. order_path keeps the dragged group order. pr_refresh looks up PR states in the background.
+    Tests pass fakes for each."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
-                               claude_cmds=claude_cmds, jump_fn=jump_fn, seen=Seen(), board=None, last_json=None,
+                               claude_cmds=claude_cmds, jump_fn=jump_fn, order_path=order_path,
+                               order=load_order(order_path) if order_path else [], pr_refresh=pr_refresh,
+                               pr_seconds=pr_seconds, pr_task=None, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,
                                resume_lock=asyncio.Lock(), cookie_until=0.0)
     app.router.add_get("/healthz", healthz)
@@ -688,8 +728,12 @@ def main(argv: list[str] | None = None) -> None:
         log.error("board not started: cannot listen on %s. Another process holds it, and a browser could reach "
                   "that process as the board; stop it or set BOARD_PORT", e.strerror)
         sys.exit(1)
-    token = load_or_create_token(state_dir(Path.home()))
-    words = WordCache()
-    app = make_app(token, args.port, lambda: collect(Path.home(), datetime.now(), words))
+    state = state_dir(Path.home())
+    token = load_or_create_token(state)
+    words, prlinks, prstatus = WordCache(), PrLinkCache(), PrStatusCache()
+    usage = UsageStore(state / "usage.json")
+    app = make_app(token, args.port,
+                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage),
+                   order_path=state / "order.json", pr_refresh=prstatus.refresh_due)
     log.info("board listening on 127.0.0.1 and [::1] port %d, page http://%s/", args.port, page_host(args.port))
     web.run_app(app, sock=socks, access_log=None, print=None)

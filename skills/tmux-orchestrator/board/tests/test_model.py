@@ -10,8 +10,9 @@ from board.tmuxdata import Pane
 CMDS = {"claude": "claude", "client": "/opt/client/claude"}
 
 
-def pane(pid, session, wi=0, pi=0, agent=None, from_=None, since=None, dead=False, path="/w/x", tmux_claude=False):
-    return Pane(pid, session, "@1", wi, pi, agent, None, from_, since, "", dead, "claude", path, tmux_claude)
+def pane(pid, session, wi=0, pi=0, agent=None, from_=None, since=None, dead=False, path="/w/x", tmux_claude=False,
+         created=0):
+    return Pane(pid, session, "@1", wi, pi, agent, None, from_, since, "", dead, "claude", path, tmux_claude, created)
 
 
 def live(pid, sid, name, pane_id, session, status="idle", cwd="/w/x", profile="claude", ms=0):
@@ -125,16 +126,18 @@ def test_spawned_agent_idle_waits_on_orchestrator():
     assert row_by_name(b, "agent1").state is State.WAITING_ORCH
 
 
-def test_needs_you_group_sorts_first():
-    panes = [pane("%1", "orch-a", since="08:00"), pane("%2", "orch-b", since="09:00")]
-    lv = [live(1, "s1", "orch-a", "%1", "orch-a"), live(2, "s2", "orch-b", "%2", "orch-b")]
-    b = build_board(lv, panes, {"%1": "working", "%2": "permission"}, {}, [], CMDS)
-    assert [g.key for g in b.groups] == ["orch-b", "orch-a"]
+def test_groups_keep_start_order_whatever_their_state():
+    panes = [pane("%1", "orch-b", since="08:00", created=200), pane("%2", "orch-a", since="09:00", created=100)]
+    lv = [live(1, "s1", "orch-b", "%1", "orch-b"), live(2, "s2", "orch-a", "%2", "orch-a"),
+          live(3, "s3", "outside", None, None)]
+    for states in ({"%1": "permission", "%2": "working"}, {"%1": "working", "%2": "permission"}):
+        b = build_board(lv, panes, states, {}, [], CMDS)
+        assert [g.key for g in b.groups] == ["orch-a", "orch-b", "outside"]  # oldest session first, outside last
 
 
-def test_order_ties_by_since_then_key_and_agents_by_state():
+def test_order_ties_by_key_and_agents_keep_pane_order():
     panes = [pane("%1", "g2", since="09:00"), pane("%2", "g1", since="09:00"),
-             pane("%3", "g3", since="08:00"),
+             pane("%3", "g3", since="08:00", created=-1),
              pane("%4", "g2", pi=1, agent="b", from_="user", since="09:10"),
              pane("%5", "g2", pi=2, agent="a", from_="user", since="09:20"),
              pane("%6", "g2", pi=3, agent="c", from_="user", since="09:01")]
@@ -143,8 +146,8 @@ def test_order_ties_by_since_then_key_and_agents_by_state():
     b = build_board(lv, panes, st, {}, [], CMDS)
     assert [g.key for g in b.groups] == ["g3", "g1", "g2"]
     g2 = next(g for g in b.groups if g.key == "g2")
-    # root first, then YOUR_TURN agent, then WORKING by since
-    assert [r.pane for r in g2.rows] == ["%1", "%5", "%6", "%4"]
+    # root first, then the agents in pane order, whatever their state
+    assert [r.pane for r in g2.rows] == ["%1", "%4", "%5", "%6"]
 
 
 def test_dead_root_gets_resume_button_and_ended_entry_removed():
@@ -320,12 +323,37 @@ def test_to_json_has_no_text_fields():
     panes, lv = _two()
     b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [ended("e", "t")], CMDS)
     j = to_json(b, Seen())
-    assert set(j) == {"groups", "ended", "badge"}
+    assert set(j) == {"groups", "ended", "badge", "usage", "counts", "order"}
     rj = j["groups"][0]["rows"][0]
     assert set(rj) == ROW_KEYS
     assert rj["state"] == "done" and rj["unseen"] is True  # idle, and its last reply starts DONE
     assert j["ended"][0]["session_id"] == "e"
     json.dumps(j)
+
+
+def test_prs_reach_live_rows_only():
+    panes, lv = _two()
+    pr = {"url": "https://github.com/a/b/pull/1", "repo": "a/b", "number": 1, "state": "ready", "checks": "pass"}
+    lv.append(live(9, "s9", "solo", None, None))
+    b = build_board(lv, panes, {"%1": "idle", "%2": "idle"}, {}, [], CMDS, prs={"s2": [pr], "s9": [pr, pr]})
+    assert row_by_name(b, "orch-a").prs == [] and row_by_name(b, "agent1").prs == [pr]
+    assert row_by_name(b, "solo").prs == [pr, pr]
+
+
+def test_to_json_counts_usage_and_order():
+    panes = [pane(f"%{i}", f"g{i}", since=f"08:0{i}") for i in (1, 2, 3, 4)]
+    lv = [live(i, f"s{i}", f"n{i}", f"%{i}", f"g{i}") for i in (1, 2, 3, 4)]
+    ready = {"url": "https://github.com/a/b/pull/1", "repo": "a/b", "number": 1, "state": "ready", "checks": None}
+    unknown = dict(ready, state="unknown")
+    b = build_board(lv, panes, {"%1": "permission", "%2": "idle", "%3": "working", "%4": "idle"},
+                    {"s2": "NEEDS_YES", "s4": "DONE"}, [], CMDS, prs={"s3": [ready, unknown], "s4": [ready]})
+    b.usage = {"claude": {"seven_day": {"used": 42, "resets_at": 9, "seen": 1}}}
+    j = to_json(b, Seen())
+    assert j["counts"] == {"needs": 2, "working": 1, "done": 1, "prs": 2}
+    assert j["usage"] == b.usage and j["order"] == []
+    assert [g["key"] for g in j["groups"]] == ["g1", "g2", "g3", "g4"]
+    j = to_json(b, Seen(), order=["g3", "g1"])
+    assert [g["key"] for g in j["groups"]] == ["g3", "g1", "g2", "g4"] and j["order"] == ["g3", "g1"]
 
 
 def test_row_keys_guard_forces_deliberate_edit():
