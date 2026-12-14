@@ -5,6 +5,7 @@ description = "Local web board for Claude Code conversations running in tmux pan
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.10",
+    "markdown-it-py>=3",
 ]
 
 [dependency-groups]

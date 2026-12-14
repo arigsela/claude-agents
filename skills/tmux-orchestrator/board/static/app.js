@@ -44,20 +44,106 @@
   function sendBytes(bytes) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(bytes);
   }
+  // The wheel, sent to tmux as mouse reports by the board itself. xterm 6.0 scales a wheel step under 50px to
+  // 0.3 of its distance, so a mouse-wheel notch (about 4px on macOS) and a slow trackpad swipe sent nothing.
+  // A notch now scrolls at least one line; a trackpad scrolls by the distance moved.
+  function wheelLines(e, cellH, rows, st) {
+    const px = e.deltaMode === 1 ? e.deltaY * cellH : e.deltaMode === 2 ? e.deltaY * cellH * rows : e.deltaY;
+    // Chrome reports wheelDeltaY as 3 x deltaY for a trackpad's pixel-precise steps, and as 120 a notch for a mouse
+    const precise = e.deltaMode === 0 && Math.abs(Math.abs(e.wheelDeltaY || 0) - 3 * Math.abs(e.deltaY)) < 1;
+    let lines;
+    if (precise) {
+      if (e.timeStamp - st.last > 300 || Math.sign(st.partial) !== Math.sign(px)) st.partial = 0;  // a new swipe
+      st.partial += px / cellH;
+      lines = Math.trunc(st.partial);
+      st.partial -= lines;
+    } else {
+      lines = Math.sign(px) * Math.max(1, Math.round(Math.abs(px) / cellH));
+    }
+    st.last = e.timeStamp;
+    return Math.max(-30, Math.min(30, lines));
+  }
+  function wheelToTmux(t, send) {
+    const st = { partial: 0, last: 0 };
+    t.attachCustomWheelEventHandler((e) => {
+      const screen = t.element && t.element.querySelector(".xterm-screen");
+      if (!screen || t.modes.mouseTrackingMode === "none" || e.shiftKey || e.deltaY === 0) return true;
+      const box = screen.getBoundingClientRect();
+      const cellW = box.width / t.cols, cellH = box.height / t.rows;
+      if (!(cellW > 0 && cellH > 0)) return true;
+      const lines = wheelLines(e, cellH, t.rows, st);
+      if (lines) {  // SGR mouse report, the encoding tmux asks for: button 64 is wheel up, 65 wheel down
+        const col = Math.max(1, Math.min(t.cols, Math.floor((e.clientX - box.left) / cellW) + 1));
+        const row = Math.max(1, Math.min(t.rows, Math.floor((e.clientY - box.top) / cellH) + 1));
+        send(encoder.encode(`\x1b[<${lines < 0 ? 64 : 65};${col};${row}M`.repeat(Math.abs(lines))));
+      }
+      e.preventDefault();
+      return false;
+    });
+  }
+  wheelToTmux(term, sendBytes);
+
+  // Cmd+click on a file path opens that document, formatted, in its own window. The click is kept from the
+  // terminal, and the server reads the path out of the pane: a long path is wrapped over several lines there.
+  function docClicks(t, host, send) {
+    host.addEventListener("mousedown", (e) => {
+      if (!e.metaKey || e.button !== 0) return;
+      const screen = host.querySelector(".xterm-screen");
+      if (!screen) return;
+      const box = screen.getBoundingClientRect();
+      const col = Math.floor((e.clientX - box.left) / (box.width / t.cols));
+      const row = Math.floor((e.clientY - box.top) / (box.height / t.rows));
+      if (!(col >= 0 && col < t.cols && row >= 0 && row < t.rows)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      send({ type: "doc-at", col: col, row: row });
+    }, true);
+  }
+  // true if the window opened. Only the server's own /doc address is ever opened.
+  function openDoc(url) {
+    if (typeof url !== "string" || !url.startsWith("/doc?path=")) return true;
+    return !!window.open(url, "_blank", "popup,width=940,height=1000");
+  }
+  docClicks(term, $("term"), sendJson);
+
+  // Select to copy. tmux, and Claude through it, copy a selection by sending the terminal OSC 52. xterm.js ignores
+  // that unless told otherwise, so the highlight vanished and nothing was copied. Only setting the clipboard is
+  // honoured: a request to read it ("?") is never answered.
+  function clipboardFromTmux(t) {
+    t.parser.registerOscHandler(52, (data) => {
+      const b64 = data.slice(data.indexOf(";") + 1);
+      if (!data.includes(";") || !b64 || b64 === "?" || b64.length > 2000000) return true;
+      let text = "";
+      try {
+        text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+      } catch (e) { return true; }
+      if (text && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(
+          () => setStatus(`Copied ${text.length} character${text.length === 1 ? "" : "s"}`, false),
+          () => setStatus("Copy failed: click the board window, then select again", true));
+      }
+      return true;
+    });
+  }
+  clipboardFromTmux(term);
   term.onData((d) => sendBytes(encoder.encode(d)));
   term.onBinary((d) => sendBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
 
-  term.attachCustomKeyEventHandler((e) => {
-    if (e.ctrlKey && e.altKey && e.code === "KeyJ") {
-      if (e.type === "keydown") openNextWaiting();
-      return false;
+  // Board shortcuts, taken before either terminal sees the key: Ctrl+Alt+J next waiting, Ctrl+` the shell.
+  const isNextKey = (e) => e.ctrlKey && e.altKey && e.code === "KeyJ";
+  const isShellKey = (e) => e.ctrlKey && !e.altKey && !e.metaKey && e.code === "Backquote";
+  function boardKey(e) {
+    if (!isNextKey(e) && !isShellKey(e)) return true;
+    if (e.type === "keydown") {
+      if (isNextKey(e)) openNextWaiting(); else toggleShell();
     }
-    return true;
-  });
+    return false;
+  }
+  term.attachCustomKeyEventHandler(boardKey);
   window.addEventListener("keydown", (e) => {
-    if (e.ctrlKey && e.altKey && e.code === "KeyJ") {
+    if ((isNextKey(e) || isShellKey(e)) && !e.target.closest(".xterm")) {  // inside a terminal, boardKey ran
       e.preventDefault();
-      openNextWaiting();
+      boardKey(e);
     }
   });
 
@@ -93,6 +179,7 @@
     ws.onopen = () => {
       attempt = 0;
       setStatus("");
+      term.reset();  // a new socket is a new tmux client, which sends every mode again
       sendResize();
       if (lastPane) sendJson({ type: "open", pane: lastPane });
     };
@@ -108,6 +195,16 @@
         render();
       } else if (msg.type === "focus") {
         openPane(msg.pane);
+      } else if (msg.type === "new-form") {
+        fillNewForm(msg);
+      } else if (msg.type === "new-done") {
+        $("new-dialog").close();
+      } else if (msg.type === "new-error") {
+        newFailed(String(msg.message || "Could not start it"));
+      } else if (msg.type === "doc") {
+        if (!openDoc(msg.url)) setStatus("Chrome blocked the document window: allow pop-ups for the board", true);
+      } else if (msg.type === "doc-none") {
+        setStatus("No document under that click", false);
       } else if (msg.type === "note") {
         setStatus(String(msg.message || ""), false);
       } else if (msg.type === "error") {
@@ -133,7 +230,9 @@
   function openPane(pane) {
     if (!pane) return;
     lastPane = pane;
-    term.reset();
+    // No term.reset() here. The server moves the same tmux client to the new pane, and tmux sends the mouse,
+    // paste and screen modes once, when a client attaches. A reset dropped them: after a switch the wheel and a
+    // drag no longer reached the conversation, and the page selected text across both panes itself.
     setStatus("");
     sendJson({ type: "open", pane: pane });
     render();
@@ -156,6 +255,206 @@
     if (r) openRow(r);
   }
   $("next-waiting").addEventListener("click", openNextWaiting);
+
+  // --- New: start an orchestrator. The server checks every field again and starts the tmux session. ---
+  function fillNewForm(msg) {
+    const list = $("new-folders");
+    list.replaceChildren();
+    for (const f of Array.isArray(msg.folders) ? msg.folders : []) {
+      const o = document.createElement("option");
+      o.value = String(f);
+      list.appendChild(o);
+    }
+    const sel = $("new-profile"), keep = sel.value || localStorage.getItem("board.newProfile") || "";
+    const names = (Array.isArray(msg.profiles) ? msg.profiles : []).map(String);
+    sel.replaceChildren();
+    for (const p of names) {
+      const o = el("option", null, p === "claude" ? "Claude" : p);
+      o.value = p;
+      sel.appendChild(o);
+    }
+    if (names.includes(keep)) sel.value = keep;
+    $("new-profile-row").hidden = names.length < 2;
+  }
+  function newFailed(text) {
+    $("new-error").textContent = text;
+    $("new-start").disabled = false;
+  }
+  $("new-orch").addEventListener("click", () => {
+    $("new-error").textContent = "";
+    $("new-start").disabled = false;
+    $("new-name").value = "";
+    $("new-prompt").value = "";
+    sendJson({ type: "new-form" });
+    $("new-dialog").showModal();
+    $("new-name").focus();
+  });
+  $("new-cancel").addEventListener("click", () => $("new-dialog").close());
+  $("new-dialog").addEventListener("close", () => term.focus());
+  $("new-prompt").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("new-form").requestSubmit();
+  });
+  $("new-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return newFailed("Not connected to the board");
+    $("new-error").textContent = "";
+    $("new-start").disabled = true;
+    localStorage.setItem("board.newProfile", $("new-profile").value);
+    sendJson({ type: "new", name: $("new-name").value, folder: $("new-folder").value,
+      profile: $("new-profile").value || "claude", prompt: $("new-prompt").value });
+  });
+
+  // --- shell panel: a second terminal on its own socket, for aws, tofu and the like. Its tmux session
+  // (board-shell) keeps running when the panel is hidden or the page closes. ---
+  const SHELLS = ["zsh", "bash", "sh", "fish", "-zsh", "-bash"];
+  const shellTerm = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: 5000,
+    fontFamily: "Menlo, Monaco, 'Courier New', monospace", theme: { background: "#000000" } });
+  const shellFit = new FitAddon.FitAddon();
+  shellTerm.loadAddon(shellFit);
+  shellTerm.attachCustomKeyEventHandler(boardKey);
+  let shellWs = null, shellOpen = false, shellMounted = false, shellEnded = false, shellTimer = null;
+
+  function shellNote(text, isError) {
+    $("shell-note").textContent = text || "";
+    $("shell-note").classList.toggle("err", !!isError);
+  }
+  function shellSend(obj) {
+    if (shellWs && shellWs.readyState === WebSocket.OPEN) shellWs.send(JSON.stringify(obj));
+  }
+  function shellSize() {
+    try { shellFit.fit(); } catch (e) { return null; }
+    const ok = Number.isInteger(shellTerm.cols) && Number.isInteger(shellTerm.rows) &&
+      shellTerm.cols > 0 && shellTerm.rows > 0;
+    return ok ? { cols: shellTerm.cols, rows: shellTerm.rows } : null;
+  }
+  function shellStart() {
+    shellEnded = false;
+    shellTerm.reset();
+    shellNote("");
+    shellSend({ type: "start", pane: lastPane, ...(shellSize() || {}) });
+  }
+  function shellConnect() {
+    if (shellWs || !shellOpen) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const sock = new WebSocket(`${proto}://${location.host}/ws/shell`);
+    shellWs = sock;
+    sock.binaryType = "arraybuffer";
+    sock.onopen = shellStart;
+    sock.onmessage = (ev) => {
+      if (typeof ev.data !== "string") {
+        shellTerm.write(new Uint8Array(ev.data));
+        return;
+      }
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      if (msg.type === "tabs") {
+        renderShellTabs(Array.isArray(msg.tabs) ? msg.tabs : []);
+      } else if (msg.type === "doc") {
+        if (!openDoc(msg.url)) shellNote("Chrome blocked the document window: allow pop-ups for the board", true);
+      } else if (msg.type === "doc-none") {
+        shellNote("No document under that click", false);
+      } else if (msg.type === "shell-ended") {
+        shellEnded = true;
+        renderShellTabs([]);
+        shellNote("The last shell exited. Press Enter for a new one.", false);
+      } else if (msg.type === "shell-error") {
+        shellNote(String(msg.message || "shell error"), true);
+      }
+    };
+    sock.onclose = () => {
+      if (shellWs !== sock) return;
+      shellWs = null;
+      if (shellOpen) {
+        shellNote("Disconnected, retrying…", true);
+        setTimeout(shellConnect, 2000);
+      }
+    };
+    sock.onerror = () => { /* onclose follows */ };
+  }
+  function renderShellTabs(tabs) {
+    const box = $("shell-tabs");
+    box.replaceChildren();
+    for (const t of tabs) {
+      const running = SHELLS.includes(t.command) ? "" : ` · ${t.command}`;
+      const b = el("button", `shell-tab${t.active ? " active" : ""}`, `${basename(t.folder) || "/"}${running}`);
+      b.type = "button";
+      b.title = String(t.folder || "");
+      b.addEventListener("click", () => {
+        shellSend({ type: "tab-select", id: t.id });
+        shellTerm.focus();
+      });
+      box.appendChild(b);
+    }
+  }
+  const shellBytes = (bytes) => {
+    if (shellWs && shellWs.readyState === WebSocket.OPEN) shellWs.send(bytes);
+  };
+  shellTerm.onData((d) => {
+    if (shellEnded) {
+      if (d === "\r") shellStart();
+      return;
+    }
+    shellBytes(encoder.encode(d));
+  });
+  shellTerm.onBinary((d) => shellBytes(Uint8Array.from(d, (c) => c.charCodeAt(0) & 255)));
+  wheelToTmux(shellTerm, shellBytes);
+  clipboardFromTmux(shellTerm);
+  docClicks(shellTerm, $("shell-term"), shellSend);
+
+  function toggleShell(want) {
+    shellOpen = typeof want === "boolean" ? want : !shellOpen;
+    localStorage.setItem("board.shellOpen", shellOpen ? "1" : "");
+    $("shell-panel").hidden = !shellOpen;
+    $("shell-toggle").classList.toggle("on", shellOpen);
+    if (!shellOpen) {  // detach: the tmux session and whatever runs in it stay
+      const sock = shellWs;
+      shellWs = null;
+      if (sock) sock.close();
+      term.focus();
+      return;
+    }
+    if (!shellMounted) {
+      shellMounted = true;
+      shellTerm.open($("shell-term"));
+      new ResizeObserver(() => {
+        clearTimeout(shellTimer);
+        shellTimer = setTimeout(() => {
+          const size = shellOpen && shellSize();
+          if (size) shellSend({ type: "resize", ...size });
+        }, 80);
+      }).observe($("shell-term"));
+    }
+    shellConnect();
+    shellTerm.focus();
+  }
+  $("shell-toggle").addEventListener("click", () => toggleShell());
+  $("shell-hide").addEventListener("click", () => toggleShell(false));
+  $("shell-add").addEventListener("click", () => {
+    shellNote("");
+    shellSend({ type: "tab-new", pane: lastPane });
+    shellTerm.focus();
+  });
+
+  // drag the grip to resize; the height is remembered
+  const savedH = parseInt(localStorage.getItem("board.shellH") || "", 10);
+  if (savedH > 0) $("shell-panel").style.setProperty("--shell-h", `${savedH}px`);
+  $("shell-grip").addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const grip = $("shell-grip"), main = $("main");
+    grip.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const box = main.getBoundingClientRect();
+      const h = Math.round(Math.min(box.height - 80, Math.max(90, box.bottom - ev.clientY)));
+      $("shell-panel").style.setProperty("--shell-h", `${h}px`);
+      localStorage.setItem("board.shellH", String(h));
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+  });
 
   function resume(sessionId) {
     sendJson({ type: "resume", session_id: sessionId });
@@ -186,6 +485,64 @@
     });
     return chip;
   }
+
+  // --- what is scheduled: a time and a one-line label for each waiting command, wake-up or cron job ---
+  function dueText(epoch) {
+    const d = new Date(epoch * 1000);
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? time
+      : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  }
+  function rowTimers(r) {
+    const soon = Date.now() / 1000 - 60;  // one that just ran goes with the next push
+    return (Array.isArray(r.timers) ? r.timers : []).filter((t) => t && Number.isFinite(t.due) && t.due > soon);
+  }
+  const timerLine = (t) => `${dueText(t.due)}${t.repeats ? " (repeats)" : ""}  ${String(t.label || "")}`;
+  function timerChip(r) {
+    const mine = rowTimers(r);
+    if (!mine.length) return null;
+    const more = mine.length > 1 ? ` +${mine.length - 1}` : "";
+    const chip = el("span", "chip timer", `◷ ${dueText(mine[0].due)}${more}`);
+    chip.title = "Scheduled:\n" + mine.map(timerLine).join("\n");
+    return chip;
+  }
+  function allTimers() {
+    const out = [];
+    for (const r of allRows()) for (const t of rowTimers(r)) out.push({ row: r, t: t });
+    return out.sort((a, b) => a.t.due - b.t.due);
+  }
+  function renderSched() {
+    const all = allTimers(), button = $("sched"), list = $("sched-list");
+    button.hidden = !all.length;
+    if (!all.length) {
+      list.hidden = true;
+      return;
+    }
+    button.textContent = `◷ ${all.length} scheduled · next ${dueText(all[0].t.due)}`;
+    button.title = "What your conversations have waiting to run. Click for the list.";
+    list.replaceChildren();
+    for (const { row, t } of all) {
+      const item = el("div", "sched-item");
+      item.appendChild(el("span", "sched-due", dueText(t.due)));
+      const left = t.due - Date.now() / 1000;
+      item.appendChild(el("span", "sched-in", left > 0 ? `in ${span(left)}` : "now"));
+      item.appendChild(el("span", "sched-who", row.name));
+      item.appendChild(el("span", "sched-what", String(t.label || "") + (t.repeats ? " (repeats)" : "")));
+      item.title = row.openable ? "Open this conversation" : "";
+      item.addEventListener("click", () => { list.hidden = true; openRow(row); });
+      list.appendChild(item);
+    }
+  }
+  $("sched").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const list = $("sched-list");
+    list.style.left = `${Math.round($("sched").getBoundingClientRect().left)}px`;
+    list.hidden = !list.hidden;
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("sched-list").contains(e.target)) $("sched-list").hidden = true;
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("sched-list").hidden = true; });
 
   const when = (epoch) => new Date(epoch * 1000).toLocaleString([],
     { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -245,6 +602,7 @@
       el("span", c.done ? "c-done" : null, `${c.done || 0} done`),
       el("span", c.prs ? "c-prs" : null, `${c.prs || 0} ${c.prs === 1 ? "PR" : "PRs"} ready`));
     $("auto-order").hidden = !(board.order || []).length;
+    renderSched();
   }
 
   setInterval(() => { if (!dragged) renderTop(); }, 60000);  // keeps "resets in" current between pushes
@@ -294,6 +652,8 @@
     if (r.profile && r.profile !== "claude") body.appendChild(el("span", "chip profile", r.profile));
     const chip = prChip(r.prs || []);
     if (chip) body.appendChild(chip);
+    const timer = timerChip(r);
+    if (timer) body.appendChild(timer);
     d.appendChild(body);
     if (r.resume_button && r.session_id) {
       const b = el("button", null, "Resume");
@@ -366,4 +726,5 @@
 
   render();
   connect();
+  if (localStorage.getItem("board.shellOpen")) toggleShell(true);
 })();

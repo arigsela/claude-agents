@@ -10,6 +10,7 @@ from .config import profiles
 from .ended import ended_today
 from .model import Board, build_board, live_title, state_requests
 from .prs import PrLinkCache, PrStatusCache, row_prs
+from .schedule import ScheduleCache
 from .sessions import read_live_sessions
 from .tmuxdata import list_panes, pane_states
 from .usage import UsageStore
@@ -27,7 +28,8 @@ def _safe(source: str, fn: Callable[[], T], default: T) -> T:
 
 
 def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | None = None,
-            prstatus: PrStatusCache | None = None, usage: UsageStore | None = None) -> Board:
+            prstatus: PrStatusCache | None = None, usage: UsageStore | None = None,
+            schedule: ScheduleCache | None = None) -> Board:
     profs = profiles(home)
     homes = {p.name: p.home for p in profs}
     cmds = {p.name: p.claude_cmd for p in profs}
@@ -62,9 +64,18 @@ def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | 
                 out[sid] = rows
         return out
 
+    def read_timers() -> dict[str, list[dict]]:
+        out = {}
+        for s in live:
+            found = schedule.timers(s.pid, paths.get(s.session_id))
+            if found:
+                out[s.session_id] = found
+        return out
+
     word_map = _safe("words", read_words, {})
+    timer_map = _safe("schedule", read_timers, {}) if schedule else {}
     pr_map = _safe("prs", read_prs, {}) if prlinks and prstatus else {}
-    board = build_board(live, panes, states, word_map, ended, cmds, prs=pr_map)
+    board = build_board(live, panes, states, word_map, ended, cmds, prs=pr_map, timers=timer_map)
     if usage is not None:
         ts = int(now.timestamp())
         if live_or_none is not None:

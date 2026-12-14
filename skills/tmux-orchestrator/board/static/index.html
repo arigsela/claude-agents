@@ -13,13 +13,17 @@
 <body>
 <header id="topbar">
   <span id="usage"></span>
+  <button id="sched" type="button" hidden></button>
   <span id="counts"></span>
+  <button id="shell-toggle" type="button" title="Show or hide the shell (Ctrl+`)">Shell</button>
 </header>
+<div id="sched-list" hidden></div>
 <div id="app">
   <aside id="sidebar">
     <header id="side-head">
       <span id="side-title">Conversations</span>
       <button id="auto-order" type="button" title="Back to the order the sessions started in" hidden>Reset order</button>
+      <button id="new-orch" type="button" title="Start a new orchestrator">New</button>
       <button id="next-waiting" type="button" title="Ctrl+Alt+J">Next waiting</button>
       <button id="collapse" type="button" title="Collapse the sidebar" aria-label="Collapse the sidebar">&#x27E8;</button>
     </header>
@@ -30,10 +34,48 @@
     </section>
   </aside>
   <main id="main">
-    <div id="status" role="status"></div>
-    <div id="term"></div>
+    <div id="conv">
+      <div id="status" role="status"></div>
+      <div id="term"></div>
+    </div>
+    <section id="shell-panel" hidden>
+      <div id="shell-grip" title="Drag to resize"></div>
+      <header id="shell-head">
+        <span id="shell-tabs"></span>
+        <button id="shell-add" type="button" title="New shell tab, in the open conversation's folder">+</button>
+        <span id="shell-note" role="status"></span>
+        <button id="shell-hide" type="button" title="Hide the shell (Ctrl+`). It keeps running.">&#x2715;</button>
+      </header>
+      <div id="shell-term"></div>
+    </section>
   </main>
 </div>
+<dialog id="new-dialog">
+  <form id="new-form">
+    <h2>New orchestrator</h2>
+    <label>Name
+      <input id="new-name" required maxlength="64" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]*" autocomplete="off"
+             spellcheck="false" placeholder="ifs-665" title="Letters, digits, - and _">
+    </label>
+    <label>Folder
+      <input id="new-folder" list="new-folders" required maxlength="1024" autocomplete="off" spellcheck="false"
+             placeholder="~/git/repo, or a folder name under ~/git">
+    </label>
+    <datalist id="new-folders"></datalist>
+    <label id="new-profile-row">Profile
+      <select id="new-profile"></select>
+    </label>
+    <label>First message (optional)
+      <textarea id="new-prompt" rows="4" maxlength="4000" spellcheck="false"
+                placeholder="Use tmux-orchestrator to spin up agents for…"></textarea>
+    </label>
+    <div id="new-error" role="alert"></div>
+    <div id="new-actions">
+      <button id="new-cancel" type="button">Cancel</button>
+      <button id="new-start" type="submit">Start</button>
+    </div>
+  </form>
+</dialog>
 <script src="/static/vendor/xterm/xterm.js"></script>
 <script src="/static/vendor/xterm/addon-fit.js"></script>
 <script src="/static/app.js"></script>

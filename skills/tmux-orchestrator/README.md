@@ -271,6 +271,39 @@ none. Yellow: checks running. Red: a check failed. Click it to open the PR. The 
 with its active account, at most every 2 minutes per PR. Only PRs it reads as open show:
 merged, closed and draft PRs show nothing, and so do PRs that account cannot read.
 
+New starts an orchestrator without a terminal: give it a name (the tmux session name), a folder
+(a path, or a folder name under `~/git`; the list offers the folders of the board's conversations
+and those under `~/git`), a profile when you have more than one, and an optional first message.
+It does what `tmux-claude` does, then opens the new conversation. A name that is already on the
+board opens that conversation instead of starting anything.
+
+Shell (top right, or Ctrl+`) opens a shell panel under the terminal, for commands you run
+yourself next to a conversation: `aws`, `tofu`, `git` and the like. It is your login shell in a
+tmux session named `board-shell`, so it has your usual `PATH`, aliases and functions.
+
+- The first shell starts in the open conversation's folder, or your home folder when none is open.
+- `+` adds a tab in the open conversation's folder. A tab shows its folder, and the command while
+  one runs. `exit` closes a tab.
+- Hiding the panel, closing the board or restarting its server leaves the shells running: a long
+  command carries on, and the panel shows it again when you come back.
+- Drag the panel's top edge to resize it.
+
+Selecting text in either terminal copies it: drag over it, and it is on the clipboard when you
+let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's
+`set-clipboard` at `external` or `on`.
+
+The top bar says what your conversations have scheduled, for example "2 scheduled · next 9:47 AM":
+a background command that sleeps until its time, a `/loop` wake-up, or a cron job set in the
+session. Click it for the list (time, conversation, a one-line label); click an entry to open that
+conversation. The conversation's row carries a clock with its next time. Cloud scheduled tasks do
+not run on this Mac and are not listed.
+
+Cmd+click a file path in either terminal to read that file, formatted, in its own window: Markdown
+with headings, tables and task lists; `.tsv` and `.csv` as a table; `.txt` as plain text. A path
+that wraps over several lines is found from any of its lines. The window loads the file again
+when it changes. The board shows only those file types, only under your home folder, and no
+dot-folder other than `.claude`, `.github` and `.superpowers`.
+
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
@@ -305,6 +338,13 @@ to change the port.
 
 Security model:
 
+- The shell panel has its own WebSocket, `/ws/shell`, behind the same cookie and Origin checks as
+  the page's. It attaches only to the `board-shell` session, and a tab is selected only by an id
+  that session lists.
+- New starts Claude in a folder the page names. That adds no power: the page already gives a
+  terminal. The server still checks every field: the name matches `[A-Za-z0-9_-]`, the folder
+  exists, the profile is one from `profiles.json`, and every word of the command is quoted, so a
+  first message cannot run as shell. A first message cannot start with `-`.
 - The server's only outside calls are `gh pr view`, for PR links found in transcripts that match
   `https://github.com/<owner>/<repo>/pull/<number>`. Only the PR's number, repository, state and
   check result reach the page, never its title.
@@ -371,6 +411,8 @@ Limits:
 - The window size follows the client used last. If Ghostty is attached to the same session as
   the board, its view resizes when the board's does.
 - Selecting a pane changes that window's active pane for every client, Ghostty's included.
+- The shell panel's scrollback starts again each time the panel is shown; tmux keeps the history
+  (prefix `[`). Two board windows showing the shell share one view, at the smaller window's size.
 - PR states come from the active `gh` account. A PR in a repository that account cannot read
   shows no label until `gh` is switched to one that can.
 - Needs-you rows no longer move to the top of the list. Their colour, the badge and Next waiting

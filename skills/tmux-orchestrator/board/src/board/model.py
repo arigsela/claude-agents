@@ -74,12 +74,14 @@ class Row:
     resume_button: bool
     session_id: str | None
     prs: list[dict] = field(default_factory=list)  # PRs it opened, from prs.row_prs: URL, repo, number, states
+    timers: list[dict] = field(default_factory=list)  # what it has waiting to run: schedule.ScheduleCache.timers
 
 
-# Fixed on purpose: names, states, times, words and PR numbers only. Adding a Row field must be a deliberate edit here.
+# Fixed on purpose: names, states, times, words, PR numbers and what is scheduled (time and a one-line label).
+# Adding a Row field must be a deliberate edit here.
 ROW_KEYS = frozenset({
     "key", "name", "title", "cwd", "profile", "role", "state", "since", "word",
-    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "prs", "unseen",
+    "pane", "session", "openable", "resume_command", "resume_button", "session_id", "prs", "timers", "unseen",
 })
 
 
@@ -169,8 +171,10 @@ def build_board(
     ended: list[Ended],
     claude_cmds: dict[str, str],
     prs: dict[str, list[dict]] | None = None,
+    timers: dict[str, list[dict]] | None = None,
 ) -> Board:
     prs = prs or {}
+    timers = timers or {}
     by_id = {p.pane_id: p for p in panes}
     live_by_pane = {s.pane_id: s for s in live if s.pane_id in by_id}
     outside_live = [s for s in live if s.pane_id not in by_id]
@@ -208,7 +212,8 @@ def build_board(
             state = with_word(board_state(ps, p.from_, role), word)
             row = Row(p.pane_id, name, title, s.cwd if s else p.path, s.profile if s else None, role, state,
                       p.since, word, p.pane_id, sess, True,
-                      None, False, s.session_id if s else None, list(prs.get(s.session_id, [])) if s else [])
+                      None, False, s.session_id if s else None, list(prs.get(s.session_id, [])) if s else [],
+                      list(timers.get(s.session_id, [])) if s else [])
             if not s and state is State.ENDED:  # a pane at a prompt runs Claude: nothing to resume
                 e = _match_ended(unused, title, sess, role)
                 if e:
@@ -229,7 +234,8 @@ def build_board(
             state = with_word(outside_state(s.status), word)
             orows.append(Row(f"pid:{s.pid}", t, t, s.cwd, s.profile, "outside", state,
                              _hhmm(s.status_updated_ms), word, None, None, False,
-                             None, False, s.session_id, list(prs.get(s.session_id, []))))
+                             None, False, s.session_id, list(prs.get(s.session_id, [])),
+                             list(timers.get(s.session_id, []))))
         groups.append(Group("outside", "outside", orows))
 
     created = {}

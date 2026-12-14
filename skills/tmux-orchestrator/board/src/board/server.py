@@ -16,6 +16,7 @@ from typing import NamedTuple, TypeVar
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
+from . import docs, shell
 from .auth import (COOKIE, COOKIE_MAX_AGE, authed, bearer_ok, host_kind, load_or_create_token, origin_ok,
                    page_host, token_matches)
 from .checkpoint import WordCache
@@ -23,10 +24,13 @@ from .collect import collect
 from .config import DEFAULT_PORT, profiles, state_dir
 from .ended import tmux_safe_name
 from .jump import JumpError, jump
+from .launch import (LaunchError, clean_name, clean_prompt, folder_choices, new_orchestrator,
+                     resolve_folder)
 from .model import Board, Row, Seen, to_json
 from .order import clean_keys, load_order, save_order
 from .prs import PrLinkCache, PrStatusCache
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
+from .schedule import ScheduleCache
 from .term import PANE_RE, TermError, TmuxClient
 from .usage import UsageStore
 
@@ -91,7 +95,7 @@ async def guard(request: web.Request, handler):
     # The cookie rides along on cross-site requests: anything that changes state, and the WebSocket, needs Origin.
     needs_origin = (request.method not in ("GET", "HEAD", "OPTIONS")
                     or request.headers.get("Upgrade", "").lower() == "websocket"
-                    or request.path == "/ws")
+                    or request.path in ("/ws", "/ws/shell"))
     if needs_origin and not origin_ok(request, port):
         return web.Response(status=403, text="bad origin")
     return await handler(request)
@@ -107,6 +111,8 @@ SECURITY_HEADERS = {
 
 async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
     for k, v in SECURITY_HEADERS.items():
+        if k == "Content-Security-Policy" and response.headers.get(k) == DOC_CSP:
+            continue  # a document page brings a stricter policy, which also has frame-ancestors 'none'
         response.headers[k] = v
 
 
@@ -132,7 +138,8 @@ def _file(relative: str, headers: dict | None = None) -> web.StreamResponse:
     path = (STATIC_DIR / relative).resolve()
     if STATIC_DIR.resolve() not in path.parents or not path.is_file():
         raise web.HTTPNotFound()
-    return web.FileResponse(path, headers=headers)
+    # no-cache: the browser keeps its copy but asks first, so a reload always gets the page's current script
+    return web.FileResponse(path, headers=headers or {"Cache-Control": "no-cache"})
 
 
 async def index(request: web.Request) -> web.StreamResponse:
@@ -154,6 +161,58 @@ def _static_root(name: str):
     async def handler(request: web.Request) -> web.StreamResponse:
         return _file(name)
     return handler
+
+
+# A document page: the board's own script and style, nothing from anywhere else, no inline code.
+DOC_CSP = ("default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; "
+           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+DOC_HEADERS = {**NO_STORE, "Content-Security-Policy": DOC_CSP}
+
+
+def _doc_path(request: web.Request) -> Path:
+    """The file a document request names, checked. Raises DocError."""
+    raw = request.query.get("path", "")
+    if not raw.startswith("/") or "\x00" in raw or len(raw) > 4096:
+        raise docs.DocError("No such file")
+    return docs.allowed(raw, request.app[CTX].home)
+
+
+async def doc_page(request: web.Request) -> web.Response:
+    """A document a conversation named, formatted. The page host and cookie only (guard)."""
+    home = request.app[CTX].home
+    try:
+        path = _doc_path(request)
+        text = await asyncio.to_thread(docs.page, path, home)
+    except docs.DocError as e:
+        return web.Response(status=404, text=docs.problem_page(str(e)), content_type="text/html",
+                            headers=DOC_HEADERS)
+    except OSError:
+        return web.Response(status=404, text=docs.problem_page("No such file"), content_type="text/html",
+                            headers=DOC_HEADERS)
+    return web.Response(text=text, content_type="text/html", headers=DOC_HEADERS)
+
+
+async def api_doc_stat(request: web.Request) -> web.Response:
+    """What an open document page polls: a value that changes when the file does."""
+    try:
+        return web.json_response({"stamp": docs.stamp(_doc_path(request))}, headers=NO_STORE)
+    except (docs.DocError, OSError):
+        return web.json_response({"stamp": None}, status=404, headers=NO_STORE)
+
+
+async def doc_at(app: web.Application, conn: "Conn", col, row) -> None:
+    """Cmd+click in a terminal: tell the page which document is named there, if one is."""
+    path = None
+    if conn.term is not None and conn.term.alive:
+        try:
+            path = await docs.at(conn.term.tty, col, row, app[CTX].home)
+        except OSError:
+            path = None
+    if path is None:
+        conn.post(json.dumps({"type": "doc-none"}))
+        return
+    log.info("doc opened kind=%s", path.suffix.lower())
+    conn.post(json.dumps({"type": "doc", "url": docs.doc_url(path)}))
 
 
 async def static_file(request: web.Request) -> web.StreamResponse:
@@ -459,6 +518,54 @@ async def page_resume(app: web.Application, conn: Conn, session_id) -> None:
     conn.post(_focus(pane))
 
 
+def _new_error(message: str) -> str:
+    return json.dumps({"type": "new-error", "message": message})  # shown in the page's New form
+
+
+async def page_new_form(app: web.Application, conn: Conn) -> None:
+    """What the New form offers: folders (the board's own, then ~/git) and the profile names."""
+    ctx = app[CTX]
+    b = ctx.board
+    recent = [r.cwd for g in b.groups for r in g.rows] + [e.cwd for e in b.ended] if b else []
+    folders = await asyncio.to_thread(folder_choices, ctx.home, recent)
+    conn.post(json.dumps({"type": "new-form", "folders": folders, "profiles": list(ctx.claude_cmds())}))
+
+
+async def page_new(app: web.Application, conn: Conn, msg: dict) -> None:
+    """Start a new orchestrator and open it. A name that is already an openable row is opened instead."""
+    ctx = app[CTX]
+    profile = msg.get("profile") or "claude"
+    try:
+        name = clean_name(msg.get("name"))
+        cwd = resolve_folder(msg.get("folder"), ctx.home)
+        prompt = clean_prompt(msg.get("prompt"))
+        claude_cmd = ctx.claude_cmds().get(profile) if isinstance(profile, str) else None
+        if not claude_cmd:
+            raise LaunchError("Unknown profile")
+    except LaunchError as e:
+        conn.post(_new_error(str(e)))
+        return
+    try:
+        async with ctx.resume_lock:
+            started = await asyncio.to_thread(new_orchestrator, name, cwd, claude_cmd, prompt)
+            pane = await asyncio.to_thread(root_pane_of, name)
+    except Exception as e:  # noqa: BLE001
+        log.warning("new failed session=%s: %s", name, type(e).__name__)
+        conn.post(_new_error("Could not start it: tmux refused"))
+        return
+    if pane is None:
+        conn.post(_new_error("Could not start it: the session has no pane"))
+        return
+    if started:
+        log.info("new session=%s pane=%s profile=%s", name, pane, profile)
+        await _wait_openable(app, pane)
+    elif openable_row(ctx.board, pane) is None:  # a tmux session the board does not list: not ours to open
+        conn.post(_new_error(f"A tmux session named {name} already exists"))
+        return
+    conn.post(json.dumps({"type": "new-done", "started": started}))
+    conn.post(_focus(pane))
+
+
 async def page_jump(app: web.Application, conn: Conn, key) -> None:
     target = outside_target(app[CTX].board, key)
     if target is None:
@@ -512,6 +619,12 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         await page_jump(app, conn, msg.get("key"))
     elif kind == "order":
         await page_order(app, conn, msg.get("keys"))
+    elif kind == "new-form":
+        await page_new_form(app, conn)
+    elif kind == "new":
+        await page_new(app, conn, msg)
+    elif kind == "doc-at":
+        await doc_at(app, conn, msg.get("col"), msg.get("row"))
 
 
 async def ws_handler(request: web.Request) -> web.WebSocketResponse:
@@ -538,6 +651,93 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 break
     finally:
         app[CTX].clients.discard(conn)
+        await _close_conn(app, conn)
+    return ws
+
+
+SHELL_SECONDS = 2.0  # how often an open shell panel hears about its tabs
+
+
+def _row_folder(app: web.Application, pane) -> str:
+    """Where a new shell starts: the folder of the conversation the page has open, else the home folder."""
+    row = openable_row(app[CTX].board, pane)
+    return row.cwd if row and os.path.isdir(row.cwd) else str(app[CTX].home)
+
+
+def _shell_error(message: str) -> str:
+    return json.dumps({"type": "shell-error", "message": message})
+
+
+async def _shell_watch(conn: Conn, seconds: float) -> None:
+    """Tell the page about its tabs when they change, and once when the last shell has exited."""
+    last = None
+    while True:
+        if conn.term is None or not conn.term.alive:
+            conn.post(json.dumps({"type": "shell-ended"}))
+            return
+        text = json.dumps({"type": "tabs", "tabs": await shell.tabs()})
+        if text != last:
+            last = text
+            conn.post(text)
+        await asyncio.sleep(seconds)
+
+
+async def on_shell_message(app: web.Application, conn: Conn, raw: str, state: SimpleNamespace) -> None:
+    try:
+        msg = json.loads(raw)
+    except ValueError:
+        return
+    if not isinstance(msg, dict):
+        return
+    kind = msg.get("type")
+    if kind == "resize":
+        conn.resize(msg.get("cols"), msg.get("rows"))
+        return
+    if kind == "doc-at":
+        await doc_at(app, conn, msg.get("col"), msg.get("row"))
+        return
+    try:
+        if kind == "start":  # also restarts it after the last shell exited
+            conn.resize(msg.get("cols"), msg.get("rows"))
+            if await shell.ensure_session(_row_folder(app, msg.get("pane"))):
+                log.info("shell session started")
+            await conn.ensure_term(shell.SESSION)
+        elif kind == "tab-new":
+            await shell.new_tab(_row_folder(app, msg.get("pane")))
+        elif kind == "tab-select":
+            await shell.select_tab(msg.get("id"))
+        else:
+            return
+    except (TermError, OSError) as e:
+        log.warning("shell %s failed: %s", kind, e if isinstance(e, TermError) else type(e).__name__)
+        conn.post(_shell_error(str(e) if isinstance(e, TermError) else "shell failed"))
+        return
+    if state.watch is not None:  # start it again: the page hears the new tabs at once
+        state.watch.cancel()
+        await asyncio.gather(state.watch, return_exceptions=True)
+    state.watch = asyncio.create_task(_shell_watch(conn, SHELL_SECONDS))
+
+
+async def shell_ws_handler(request: web.Request) -> web.WebSocketResponse:
+    """The shell panel's own socket: bytes both ways for its tmux client, text for its tabs."""
+    app = request.app
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+    conn = Conn(ws, request.transport)
+    state = SimpleNamespace(watch=None)
+    app[CTX].shells.add(conn)
+    try:
+        async for msg in ws:
+            if msg.type == WSMsgType.BINARY:
+                conn.write(msg.data)
+            elif msg.type == WSMsgType.TEXT:
+                await on_shell_message(app, conn, msg.data, state)
+            elif msg.type == WSMsgType.ERROR:
+                break
+    finally:
+        app[CTX].shells.discard(conn)
+        if state.watch is not None:
+            state.watch.cancel()
         await _close_conn(app, conn)
     return ws
 
@@ -639,7 +839,8 @@ async def _stop(app: web.Application) -> None:
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    await asyncio.gather(*(_shut(app, c) for c in list(app[CTX].clients)), return_exceptions=True)
+    pages = [*app[CTX].clients, *app[CTX].shells]
+    await asyncio.gather(*(_shut(app, c) for c in pages), return_exceptions=True)
     await asyncio.gather(*list(app[CTX].closing), return_exceptions=True)  # pages that left just before
 
 
@@ -658,13 +859,15 @@ def _profile_cmds() -> dict[str, str]:
 def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_seconds: float = 2.0,
              claude_cmds: Callable[[], dict[str, str]] = _profile_cmds,
              jump_fn: Callable[[int, str], str] = jump, order_path: Path | None = None,
-             pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS) -> web.Application:
-    """claude_cmds maps profile name to its claude command; resume uses it. jump_fn brings an outside row's
+             pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS,
+             home: Path | None = None) -> web.Application:
+    """claude_cmds maps profile name to its claude command; resume and New use it. jump_fn brings an outside row's
     terminal forward. order_path keeps the dragged group order. pr_refresh looks up PR states in the background.
-    Tests pass fakes for each."""
+    home is where New looks for ~/ and ~/git. Tests pass fakes for each."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
                                claude_cmds=claude_cmds, jump_fn=jump_fn, order_path=order_path,
+                               home=home or Path.home(), shells=set(),
                                order=load_order(order_path) if order_path else [], pr_refresh=pr_refresh,
                                pr_seconds=pr_seconds, pr_task=None, seen=Seen(), board=None, last_json=None,
                                clients=set(), closing=set(), poller=None, pending_focus=None,
@@ -674,7 +877,10 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app.router.add_get("/", index)
     app.router.add_get("/api/board", api_board)
     app.router.add_get("/api/cookie", api_cookie)
+    app.router.add_get("/doc", doc_page)
+    app.router.add_get("/api/doc/stat", api_doc_stat)
     app.router.add_get("/ws", ws_handler)
+    app.router.add_get("/ws/shell", shell_ws_handler)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/resume", api_resume)
     for name in ("manifest.webmanifest", "sw.js", "offline.html"):
@@ -730,10 +936,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     state = state_dir(Path.home())
     token = load_or_create_token(state)
-    words, prlinks, prstatus = WordCache(), PrLinkCache(), PrStatusCache()
+    words, prlinks, prstatus, schedule = WordCache(), PrLinkCache(), PrStatusCache(), ScheduleCache()
     usage = UsageStore(state / "usage.json")
     app = make_app(token, args.port,
-                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage),
+                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage, schedule),
                    order_path=state / "order.json", pr_refresh=prstatus.refresh_due)
     log.info("board listening on 127.0.0.1 and [::1] port %d, page http://%s/", args.port, page_host(args.port))
     web.run_app(app, sock=socks, access_log=None, print=None)

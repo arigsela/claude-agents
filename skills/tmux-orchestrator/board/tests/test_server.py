@@ -278,6 +278,7 @@ async def test_static_serving(client, monkeypatch, tmp_path):
     assert r.status == 200 and await r.read() == b"// sw"
     r = await client.get("/static/static/x.js", headers=page(client))
     assert r.status == 200 and await r.read() == b"var x;"
+    assert r.headers["Cache-Control"] == "no-cache"  # a reload always asks for the current script
     assert (await client.get("/offline.html", headers=page(client))).status == 404
     assert (await client.get("/static/missing.js", headers=page(client))).status == 404
     from yarl import URL
@@ -982,3 +983,207 @@ async def test_pr_loop_runs_the_refresh(make_client):
     c = await make_client(pr_refresh=lambda: calls.append(1) or 0, pr_seconds=0.05)
     await until(lambda: len(calls) >= 2)
     assert c.app[CTX].pr_task is not None
+
+
+# ---- New: start an orchestrator from the page ---------------------------------------------------
+
+async def test_ws_new_starts_an_orchestrator_and_focuses_it(fake_claude, make_client, source, tmp_path):
+    t = fake_claude.t
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    c = await make_client(poll_seconds=3600, claude_cmds=lambda: {"claude": "true", "client": fake_claude.cmd},
+                          home=home)
+    ws = await connect(c)
+    await ws.send_json({"type": "new", "name": "orch-new", "folder": "repo", "profile": "client",
+                        "prompt": "Use tmux-orchestrator; $(touch pwned)"})
+    await until(fake_claude.ran.exists)
+    assert fake_claude.ran.read_text().splitlines() == ["-n", "orch-new", "Use tmux-orchestrator; $(touch pwned)"]
+    pane = t.run("display", "-p", "-t", "=orch-new:", "#{pane_id}").strip()
+    assert t.run("display", "-p", "-t", pane, "#{pane_start_path}|#{@tmux_claude}").strip() \
+        == f"{home / 'git' / 'repo'}|1"
+    with pytest.raises(asyncio.TimeoutError):
+        await next_msg(ws, "new-done", timeout=0.5)  # not in the board yet: an open would be refused
+    source.board = Board(groups=[Group("orch-new", "tmux", [mkrow(pane, "orch-new")])], ended=[])
+    assert await next_msg(ws, "new-done") == {"type": "new-done", "started": True}
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+
+    fake_claude.ran.unlink()
+    await ws.send_json({"type": "new", "name": "orch-new", "folder": "repo"})  # same name: opens it, starts nothing
+    assert await next_msg(ws, "new-done") == {"type": "new-done", "started": False}
+    assert await next_msg(ws, "focus") == {"type": "focus", "pane": pane}
+    assert not fake_claude.ran.exists()
+    assert not list(Path(t.tmpdir).rglob("pwned")) and not list(tmp_path.rglob("pwned"))
+    await ws.close()
+
+
+async def test_ws_new_refuses_bad_input_and_foreign_sessions(fake_claude, make_client, source, tmp_path, monkeypatch):
+    monkeypatch.setattr(servermod, "RESUME_WAIT", 0.2)
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    c = await make_client(claude_cmds=lambda: {"claude": fake_claude.cmd}, home=home)
+    ws = await connect(c)
+    ok = {"type": "new", "name": "orch-x", "folder": "repo"}
+    for change, text in (({"name": "bad name"}, "Name:"), ({"name": None}, "Name:"), ({"folder": "nope"}, "No such"),
+                         ({"folder": ""}, "Folder needed"), ({"prompt": "-p x"}, "can't start with -"),
+                         ({"profile": "other"}, "Unknown profile"), ({"profile": ["x"]}, "Unknown profile"),
+                         ({"name": "t"}, "already exists")):  # "t": the fixture's own session, not on the board
+        await ws.send_json({**ok, **change})
+        m = await next_msg(ws, "new-error")
+        assert text in m["message"], (change, m)
+    assert not fake_claude.ran.exists()
+    assert fake_claude.t.run("list-sessions", "-F", "#{session_name}").split() == ["t"]
+    await ws.close()
+
+
+async def test_ws_new_form_lists_folders_and_profiles(make_client, source, tmp_path):
+    home = tmp_path / "home"
+    (home / "git" / "repo").mkdir(parents=True)
+    live = tmp_path / "live"
+    live.mkdir()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow("%1", "orch-a", cwd=str(live))])], ended=[])
+    c = await make_client(claude_cmds=lambda: {"claude": "claude", "client": "/x/claude-client"}, home=home)
+    ws = await connect(c)
+    await ws.send_json({"type": "new-form"})
+    assert await next_msg(ws, "new-form") == {"type": "new-form", "folders": [str(live), "~/git/repo"],
+                                              "profiles": ["claude", "client"]}
+    await ws.close()
+
+
+# ---- Shell panel: /ws/shell -----------------------------------------------------------------------
+
+async def test_shell_socket_needs_the_page_cookie_and_origin(client):
+    assert (await client.get("/ws/shell", headers=page(client))).status == 401
+    for origin in (f"http://127.0.0.1:{client.bport}", f"http://localhost:{client.bport}", "https://evil.example"):
+        assert (await client.get("/ws/shell", headers={**cookie(client), "Origin": origin})).status == 403, origin
+    assert (await client.get("/ws/shell", headers=cookie(client))).status == 403  # no Origin at all
+
+
+async def test_shell_starts_in_the_open_conversations_folder_types_and_adds_tabs(live, make_client, source,
+                                                                                  tmp_path, monkeypatch):
+    monkeypatch.setattr(servermod, "SHELL_SECONDS", 0.05)
+    t = live.t
+    t.run("set", "-g", "default-shell", "/bin/sh")  # never the real login shell inside tests
+    t.run("set", "-g", "default-command", "cat")
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo.mkdir(), home.mkdir()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow(live.pane, "orch-a", cwd=str(repo))])], ended=[])
+    c = await make_client(home=home)
+    ws = await c.ws_connect("/ws/shell", headers=page_headers(c))
+    await ws.send_json({"type": "start", "cols": 90, "rows": 20, "pane": live.pane})
+    m = await next_msg(ws, "tabs")
+    assert [(x["active"], x["command"]) for x in m["tabs"]] == [(True, "cat")]
+    first = m["tabs"][0]["id"]
+    assert t.run("display", "-p", "-t", first, "#{session_name}|#{pane_start_path}").strip() == f"board-shell|{repo}"
+    (tty, width), = await until(lambda: tmux_clients(t))
+    assert width == "90"
+    await ws.send_bytes(b"typed-in-shell\r")
+    await until(lambda: "typed-in-shell" in t.run("capture-pane", "-p", "-t", first))
+    await terminal_bytes_with(ws, b"typed-in-shell")
+
+    await ws.send_json({"type": "tab-new", "pane": "%999"})  # no such conversation: the home folder
+    m = await until_msg(ws, "tabs", lambda m: len(m["tabs"]) == 2)
+    second = m["tabs"][1]["id"]
+    assert m["tabs"][1]["active"] and t.run("display", "-p", "-t", second, "#{pane_start_path}").strip() == str(home)
+    await ws.send_json({"type": "tab-select", "id": first})
+    await until_msg(ws, "tabs", lambda m: [x["active"] for x in m["tabs"]] == [True, False])
+    orch_window = t.run("display", "-p", "-t", live.pane, "#{window_id}").strip()
+    await ws.send_json({"type": "tab-select", "id": orch_window})  # a conversation's window is not a shell tab
+    assert await next_msg(ws, "shell-error") == {"type": "shell-error", "message": "no such shell tab"}
+
+    t.run("kill-session", "-t", "=board-shell")  # what the last `exit` does
+    assert await next_msg(ws, "shell-ended") == {"type": "shell-ended"}
+    await ws.send_json({"type": "start", "cols": 90, "rows": 20})
+    m = await next_msg(ws, "tabs")
+    assert len(m["tabs"]) == 1 and m["tabs"][0]["folder"] == str(home)
+    await ws.close()
+    await until(lambda: tmux_clients(t) == [])
+    assert "board-shell" in t.run("list-sessions", "-F", "#{session_name}")  # the shell outlives the page
+
+
+async def until_msg(ws, kind, pred, timeout=3.0):
+    async def go():
+        while True:
+            m = await next_msg(ws, kind, timeout)
+            if pred(m):
+                return m
+    return await asyncio.wait_for(go(), timeout)
+
+
+# ---- Documents: /doc, /api/doc/stat and Cmd+click --------------------------------------------------
+
+def doc_home(tmp_path):
+    home = tmp_path / "home"
+    (home / "notes").mkdir(parents=True)
+    (home / "notes" / "report.md").write_text("# Report\n\n<script>x</script>\n")
+    (home / "notes" / "keys.json").write_text("{}")
+    return home
+
+
+async def test_doc_page_shows_a_document_to_the_page_only(make_client, tmp_path):
+    home = doc_home(tmp_path)
+    c = await make_client(home=home)
+    path = str(home / "notes" / "report.md")
+    assert (await c.get("/doc", params={"path": path}, headers=page(c))).status == 401   # no cookie
+    assert (await c.get("/doc", params={"path": path}, headers=BEARER)).status == 200    # board.sh's own login
+    r = await c.get("/doc", params={"path": path}, headers=cookie(c))
+    body = await r.text()
+    assert r.status == 200 and r.content_type == "text/html"
+    assert '<h1 id="report">Report</h1>' in body and "<script>x" not in body and "&lt;script&gt;" in body
+    assert r.headers["Cache-Control"] == "no-store"
+    csp = r.headers["Content-Security-Policy"]
+    assert csp.startswith("default-src 'none'") and "frame-ancestors 'none'" in csp and "unsafe" not in csp
+    assert r.headers["X-Frame-Options"] == "DENY" and r.headers["X-Content-Type-Options"] == "nosniff"
+    for bad in (str(home / "notes" / "keys.json"), str(home / "notes" / "none.md"), "/etc/hosts", "notes/report.md",
+                str(tmp_path / "outside.md"), "", path + "\x00"):
+        r = await c.get("/doc", params={"path": bad}, headers=cookie(c))
+        text = await r.text()
+        assert r.status == 404 and "Report" not in text and (not bad or bad not in text), bad
+        assert r.headers["Content-Security-Policy"].startswith("default-src 'none'")
+
+
+async def test_doc_stat_changes_with_the_file(make_client, tmp_path):
+    home = doc_home(tmp_path)
+    c = await make_client(home=home)
+    path = home / "notes" / "report.md"
+    assert (await c.get("/api/doc/stat", params={"path": str(path)}, headers=page(c))).status == 401
+    first = await (await c.get("/api/doc/stat", params={"path": str(path)}, headers=cookie(c))).json()
+    path.write_text("# Report, longer now\n")
+    second = await (await c.get("/api/doc/stat", params={"path": str(path)}, headers=cookie(c))).json()
+    assert first["stamp"] and second["stamp"] and first != second
+    r = await c.get("/api/doc/stat", params={"path": str(home / "notes" / "keys.json")}, headers=cookie(c))
+    assert r.status == 404 and await r.json() == {"stamp": None}
+
+
+async def test_cmd_click_finds_the_wrapped_path_in_the_pane_under_it(live, make_client, source, tmp_path):
+    home = doc_home(tmp_path)
+    report = home / "notes" / "report.md"
+    t = live.t
+    c = await make_client(home=home, poll_seconds=3600)
+    ws = await connect(c)
+    await ws.send_json({"type": "doc-at", "col": 3, "row": 0})        # nothing is open yet
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.send_json({"type": "resize", "cols": 100, "rows": 30})
+    await ws.send_json({"type": "open", "pane": live.pane})
+    await next_msg(ws, "board")
+    other = t.run("split-window", "-h", "-d", "-P", "-F", "#{pane_id}", "-t", live.pane, "cat").strip()
+    t.run("send-keys", "-t", other, "-l", f"see {report} now")        # the right pane is too narrow for the path
+    lines = await until(lambda: (lambda ls: ls if any(x.rstrip().endswith("report.md now") for x in ls) else None)(
+        t.run("capture-pane", "-p", "-t", other).split("\n")))
+    start = next(i for i, x in enumerate(lines) if x.startswith("see "))
+    end = next(i for i, x in enumerate(lines) if x.rstrip().endswith("report.md now"))
+    assert end > start                                                 # it did wrap
+    left, top = (int(x) for x in t.run("display", "-p", "-t", other, "#{pane_left} #{pane_top}").split())
+    want = {"type": "doc", "url": "/doc?path=" + str(report.resolve())}
+    for row, col in ((start, 6), (end, 1)):                            # the first line of the path, and its last
+        await ws.send_json({"type": "doc-at", "col": left + col, "row": top + row})
+        assert await next_msg(ws, "doc") == want
+    await ws.send_json({"type": "doc-at", "col": left, "row": top + start})   # the word "see"
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.send_json({"type": "doc-at", "col": 2, "row": top + start})      # the other pane, which shows no path
+    assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    for bad in ({"col": "6", "row": 1}, {"col": -1, "row": 1}, {"col": True, "row": 1}, {"col": 10 ** 6, "row": 1},
+                {}):
+        await ws.send_json({"type": "doc-at", **bad})
+        assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
+    await ws.close()
+

@@ -420,3 +420,94 @@ Ari asked for all three and left the design to the builder. The calls:
   `seven_day` and a gateway `spend_limit` (code.claude.com/docs/en/statusline, checked 2026-12-14), with no per-model
   window, so the bar says the figures cover all models.
 
+## New: start an orchestrator from the board (Ari, 2026-12-14)
+
+Ari asked whether the board could spin up new orchestrators, and said yes to a New button with four fields: name,
+folder, profile and an optional first message.
+
+- The page sends `new` over the WebSocket; the server validates every field again and runs what `tmux-claude` runs:
+  `tmux new-session -d -s <name> -c <folder> -n claude "<claude> -n <name> [message]; exec $SHELL -l"`, then sets
+  `@tmux_claude 1`. It shares the Resume lock, waits for the row to be openable, and sends `focus`.
+- A name that is already an openable row is opened, as `tmux-claude` reattaches. A tmux session of that name the
+  board does not list is refused.
+- `new-form` returns the folders to offer (the board's conversations first, then `~/git`) and the profile names.
+  Errors come back as `new-error` and show in the form, which stays open.
+- A first message starting with `-` is refused instead of passed after `--`: nobody has checked that Claude's
+  command line accepts `--`, and a wrong guess would break every start with a message.
+
+## Shell panel (Ari, 2026-12-14)
+
+Ari asked for a place in the app to run commands, and named AWS CLI commands, his own apply wrapper and OpenTofu.
+That is a real shell, so the panel is a second terminal, not a command box. The calls:
+
+- **Where.** A panel under the conversation terminal, so a command runs in view of the conversation that asked for
+  it. Toggled by a Shell button in the top bar or Ctrl+`; its height is dragged and remembered.
+- **What runs.** One tmux session, `board-shell`, of plain login shells, a tmux window per tab. tmux gives
+  persistence for free: hiding the panel or restarting the server only detaches. The session has no Claude and no
+  `@agent` pane, so the list leaves it out. Its status line is off; the panel draws the tabs.
+- **Folders.** The first shell and each `+` tab start in the folder of the conversation the page has open (looked
+  up on the server from the pane id), else the home folder. A tab is not tied to a conversation and does not
+  follow the selection: a running `tofu apply` must not move out of view because another row was clicked.
+- **Transport.** A second WebSocket, `/ws/shell`, with the same cookie and Origin rule as `/ws`: bytes both ways
+  for a `tmux attach` client of its own, text for `start`, `resize`, `tab-new`, `tab-select`, and `tabs`,
+  `shell-ended`, `shell-error` back. Hiding the panel closes the socket, so no hidden client holds the window size.
+- **Not built.** Closing a tab from the page (type `exit`), renaming tabs, and a shell per conversation.
+
+## Wheel scrolling and static caching (Ari, 2026-12-14)
+
+- Ari could not scroll a conversation. xterm 6.0 scales a wheel step under 50px to 0.3 of its distance before it
+  reports it to tmux, so a mouse-wheel notch on macOS (about 4px) and a slow trackpad swipe sent nothing: ten 4px
+  steps produced no mouse report. The page now handles the wheel itself (`attachCustomWheelEventHandler`) and sends
+  SGR wheel reports: at least one line a notch for a mouse, the distance moved for a trackpad. Chrome tells the two
+  apart by `wheelDeltaY`, which is 3 x `deltaY` for a trackpad. Both terminals use it.
+- Static files went out with no `Cache-Control`, so Chrome could reuse an old `app.js` after a reload. They now
+  carry `no-cache`: the browser keeps its copy and asks before each use.
+- **Select to copy** (Ari, 2026-12-14). A drag-selection vanished and nothing was copied: tmux copies by sending the
+  terminal OSC 52, which xterm.js ignores by default. The page now handles OSC 52 for both terminals and writes the
+  text to the clipboard. It honours only a set; a request to read the clipboard (`?`) is never answered.
+- **No terminal reset on a switch** (Ari, 2026-12-14). After opening a second conversation, a drag selected text
+  across both panes without copying it, and the wheel did not scroll. The page called `term.reset()` on every
+  open, but the server moves the same tmux client with `switch-client`, and tmux sends the mouse, paste and
+  screen modes only when a client attaches. The reset dropped them, so the page handled the mouse itself. The page
+  now resets only when its socket opens, which is when a new tmux client attaches. This, more than the wheel
+  scaling above, is the likely cause of the first scroll report.
+
+## Document viewer (Ari, 2026-12-14)
+
+Ari wanted to read the plans and reports a conversation names without leaving the board. He chose a separate
+window over a panel in the board (it shrinks the terminal) and over handing the file to a Mac app (the formatting
+then depends on that app).
+
+- **Click.** Cmd+click in either terminal. The page keeps that click from the terminal and sends the cell
+  (`doc-at`). The server finds the pane under it (`list-panes`), reads that pane's screen (`capture-pane`) and
+  takes the word under the click. Programs wrap a long path themselves, so the word is also tried joined with up
+  to three lines after it and before it; the first candidate that is a file the board may show wins. A relative
+  path starts at the pane's folder.
+- **Which files.** Under the home folder after links are followed; `.md`, `.markdown`, `.txt`, `.tsv`, `.csv`;
+  at most 2 MB; no dot-folder except `.claude`, `.github` and `.superpowers`. A refusal never repeats the path.
+- **Page.** `GET /doc?path=` on the page host with the cookie. The server renders it (markdown-it-py, raw HTML
+  off, so a file's HTML shows as text). Images are not fetched; a link to another file goes back through `/doc`;
+  a web link opens its own window. The page has its own Content-Security-Policy: the board's script and style,
+  nothing else. `GET /api/doc/stat` gives a value that changes with the file, which the open window polls every
+  2 s to load it again.
+- **Not built:** syntax colours in code, a table of contents, editing.
+
+## What is scheduled (Ari, 2026-12-14)
+
+Ari saw a conversation waiting to run a check at a set time and wanted the top bar to say what is scheduled. He
+chose to show each item's one-line label, not only its time and conversation.
+
+- **Waiting commands.** Claude Code keeps no list. The board reads the processes once per poll (`ps`, reused for
+  5 s): a `sleep` of 60 s or more under a conversation's own process means a command of its is waiting, due at
+  the sleep's start plus its length. The label is the description of the background Bash call in the transcript
+  whose command text is in that process's command line; without a match it reads "Background command".
+- **Wake-ups and cron jobs** live only in the session's memory, so they come from the transcript
+  (`ScheduleWakeup`, `CronCreate`, `CronDelete`) and count only when the record is newer than the running
+  process: a resumed session has lost them. A cron job's next run is worked out from its five fields in local
+  time, up to 8 days ahead; Claude Code's own small offset is not modelled, so that time is approximate.
+- **Shown.** Each row carries `timers` (due, label, kind, repeats). The page adds a clock chip to the row and a
+  top-bar button with the count and the next time, which opens the list.
+- **Privacy.** Only scheduling tool calls are parsed; a label is at most 120 characters of one line. This is the
+  first model-written text other than a status word that the board shows, by Ari's decision above.
+- **Not covered:** cloud scheduled tasks, and anything that waits without `sleep`.
+
