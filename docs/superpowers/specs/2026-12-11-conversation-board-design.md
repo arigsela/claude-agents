@@ -492,3 +492,22 @@ then depends on that app).
   2 s to load it again.
 - **Not built:** syntax colours in code, a table of contents, editing.
 
+## What is scheduled (Ari, 2026-12-14)
+
+Ari saw a conversation waiting to run a check at a set time and wanted the top bar to say what is scheduled. He
+chose to show each item's one-line label, not only its time and conversation.
+
+- **Waiting commands.** Claude Code keeps no list. The board reads the processes once per poll (`ps`, reused for
+  5 s): a `sleep` of 60 s or more under a conversation's own process means a command of its is waiting, due at
+  the sleep's start plus its length. The label is the description of the background Bash call in the transcript
+  whose command text is in that process's command line; without a match it reads "Background command".
+- **Wake-ups and cron jobs** live only in the session's memory, so they come from the transcript
+  (`ScheduleWakeup`, `CronCreate`, `CronDelete`) and count only when the record is newer than the running
+  process: a resumed session has lost them. A cron job's next run is worked out from its five fields in local
+  time, up to 8 days ahead; Claude Code's own small offset is not modelled, so that time is approximate.
+- **Shown.** Each row carries `timers` (due, label, kind, repeats). The page adds a clock chip to the row and a
+  top-bar button with the count and the next time, which opens the list.
+- **Privacy.** Only scheduling tool calls are parsed; a label is at most 120 characters of one line. This is the
+  first model-written text other than a status word that the board shows, by Ari's decision above.
+- **Not covered:** cloud scheduled tasks, and anything that waits without `sleep`.
+

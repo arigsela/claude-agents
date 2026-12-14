@@ -30,6 +30,7 @@ from .model import Board, Row, Seen, to_json
 from .order import clean_keys, load_order, save_order
 from .prs import PrLinkCache, PrStatusCache
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
+from .schedule import ScheduleCache
 from .term import PANE_RE, TermError, TmuxClient
 from .usage import UsageStore
 
@@ -935,10 +936,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     state = state_dir(Path.home())
     token = load_or_create_token(state)
-    words, prlinks, prstatus = WordCache(), PrLinkCache(), PrStatusCache()
+    words, prlinks, prstatus, schedule = WordCache(), PrLinkCache(), PrStatusCache(), ScheduleCache()
     usage = UsageStore(state / "usage.json")
     app = make_app(token, args.port,
-                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage),
+                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage, schedule),
                    order_path=state / "order.json", pr_refresh=prstatus.refresh_due)
     log.info("board listening on 127.0.0.1 and [::1] port %d, page http://%s/", args.port, page_host(args.port))
     web.run_app(app, sock=socks, access_log=None, print=None)

@@ -36,6 +36,17 @@ button:hover { border-color: var(--dim); }
 .u-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
 .u-warn { color: var(--orange); }
 .u-high { color: var(--red); font-weight: 700; }
+#sched { height: 20px; padding: 0 8px; font-size: 12px; color: var(--text); background: none; flex: none; }
+#sched-list { position: fixed; top: 29px; z-index: 20; min-width: 420px; max-width: min(900px, 90vw);
+  max-height: 60vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); padding: 4px 0; font-size: 12px; }
+.sched-item { display: grid; grid-template-columns: 92px 64px minmax(90px, 170px) 1fr; gap: 10px;
+  padding: 5px 12px; cursor: pointer; align-items: baseline; }
+.sched-item:hover { background: rgba(255, 255, 255, 0.06); }
+.sched-due { color: var(--text); font-weight: 600; white-space: nowrap; }
+.sched-in { color: var(--dim); white-space: nowrap; }
+.sched-who { color: var(--blue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sched-what { color: var(--text); }
 .c-needs { color: var(--red); }
 .c-done { color: var(--blue); }
 .c-prs { color: var(--green); }
@@ -94,6 +105,7 @@ button:hover { border-color: var(--dim); }
 .chip { padding: 0 6px; border-radius: 8px; background: var(--line); color: var(--text); font-size: 11px; }
 .chip.profile { background: #4c3a6b; }
 .chip.pr { cursor: pointer; background: none; border: 1px solid currentColor; }
+.chip.timer { background: none; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
 .pr-ready { color: var(--green); }
 .pr-pending { color: var(--yellow); }
 .pr-fail { color: var(--red); }

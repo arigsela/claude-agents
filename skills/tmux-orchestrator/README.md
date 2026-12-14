@@ -292,6 +292,12 @@ Selecting text in either terminal copies it: drag over it, and it is on the clip
 let go (the highlight goes, and the board says "Copied"). Paste with Cmd+V. This needs tmux's
 `set-clipboard` at `external` or `on`.
 
+The top bar says what your conversations have scheduled, for example "2 scheduled · next 9:47 AM":
+a background command that sleeps until its time, a `/loop` wake-up, or a cron job set in the
+session. Click it for the list (time, conversation, a one-line label); click an entry to open that
+conversation. The conversation's row carries a clock with its next time. Cloud scheduled tasks do
+not run on this Mac and are not listed.
+
 Cmd+click a file path in either terminal to read that file, formatted, in its own window: Markdown
 with headings, tables and task lists; `.tsv` and `.csv` as a table; `.txt` as plain text. A path
 that wraps over several lines is found from any of its lines. The window loads the file again

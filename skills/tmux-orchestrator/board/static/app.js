@@ -486,6 +486,64 @@
     return chip;
   }
 
+  // --- what is scheduled: a time and a one-line label for each waiting command, wake-up or cron job ---
+  function dueText(epoch) {
+    const d = new Date(epoch * 1000);
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? time
+      : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  }
+  function rowTimers(r) {
+    const soon = Date.now() / 1000 - 60;  // one that just ran goes with the next push
+    return (Array.isArray(r.timers) ? r.timers : []).filter((t) => t && Number.isFinite(t.due) && t.due > soon);
+  }
+  const timerLine = (t) => `${dueText(t.due)}${t.repeats ? " (repeats)" : ""}  ${String(t.label || "")}`;
+  function timerChip(r) {
+    const mine = rowTimers(r);
+    if (!mine.length) return null;
+    const more = mine.length > 1 ? ` +${mine.length - 1}` : "";
+    const chip = el("span", "chip timer", `◷ ${dueText(mine[0].due)}${more}`);
+    chip.title = "Scheduled:\n" + mine.map(timerLine).join("\n");
+    return chip;
+  }
+  function allTimers() {
+    const out = [];
+    for (const r of allRows()) for (const t of rowTimers(r)) out.push({ row: r, t: t });
+    return out.sort((a, b) => a.t.due - b.t.due);
+  }
+  function renderSched() {
+    const all = allTimers(), button = $("sched"), list = $("sched-list");
+    button.hidden = !all.length;
+    if (!all.length) {
+      list.hidden = true;
+      return;
+    }
+    button.textContent = `◷ ${all.length} scheduled · next ${dueText(all[0].t.due)}`;
+    button.title = "What your conversations have waiting to run. Click for the list.";
+    list.replaceChildren();
+    for (const { row, t } of all) {
+      const item = el("div", "sched-item");
+      item.appendChild(el("span", "sched-due", dueText(t.due)));
+      const left = t.due - Date.now() / 1000;
+      item.appendChild(el("span", "sched-in", left > 0 ? `in ${span(left)}` : "now"));
+      item.appendChild(el("span", "sched-who", row.name));
+      item.appendChild(el("span", "sched-what", String(t.label || "") + (t.repeats ? " (repeats)" : "")));
+      item.title = row.openable ? "Open this conversation" : "";
+      item.addEventListener("click", () => { list.hidden = true; openRow(row); });
+      list.appendChild(item);
+    }
+  }
+  $("sched").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const list = $("sched-list");
+    list.style.left = `${Math.round($("sched").getBoundingClientRect().left)}px`;
+    list.hidden = !list.hidden;
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("sched-list").contains(e.target)) $("sched-list").hidden = true;
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("sched-list").hidden = true; });
+
   const when = (epoch) => new Date(epoch * 1000).toLocaleString([],
     { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 
@@ -544,6 +602,7 @@
       el("span", c.done ? "c-done" : null, `${c.done || 0} done`),
       el("span", c.prs ? "c-prs" : null, `${c.prs || 0} ${c.prs === 1 ? "PR" : "PRs"} ready`));
     $("auto-order").hidden = !(board.order || []).length;
+    renderSched();
   }
 
   setInterval(() => { if (!dragged) renderTop(); }, 60000);  // keeps "resets in" current between pushes
@@ -593,6 +652,8 @@
     if (r.profile && r.profile !== "claude") body.appendChild(el("span", "chip profile", r.profile));
     const chip = prChip(r.prs || []);
     if (chip) body.appendChild(chip);
+    const timer = timerChip(r);
+    if (timer) body.appendChild(timer);
     d.appendChild(body);
     if (r.resume_button && r.session_id) {
       const b = el("button", null, "Resume");

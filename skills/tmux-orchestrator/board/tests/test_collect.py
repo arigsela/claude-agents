@@ -119,6 +119,30 @@ def test_collect_prs_and_usage_flow_into_the_board(wired, monkeypatch, tmp_path)
     assert b.usage["claude"]["seven_day"]["used"] == 30
 
 
+def test_collect_timers_flow_into_the_row_and_its_json(wired, monkeypatch, tmp_path):
+    from board.model import ROW_KEYS, Seen, to_json
+
+    class Fake:
+        def timers(self, pid, transcript):
+            return [{"due": 1_800_000_000 + pid, "label": "At 14:47Z log check", "kind": "command",
+                     "repeats": False}] if transcript else []
+    t = tmp_path / "t.jsonl"
+    t.write_text("")
+    monkeypatch.setattr(C, "find_transcript", lambda home, sid: t if sid == "s2" else None)
+    b = C.collect(tmp_path, NOW, WordCache(), schedule=Fake())
+    rows = [r for g in b.groups for r in g.rows]
+    with_timers = [r for r in rows if r.timers]
+    assert [r.name for r in with_timers] == ["agent1"] and with_timers[0].timers[0]["label"] == "At 14:47Z log check"
+    sent = [r for g in to_json(b, Seen())["groups"] for r in g["rows"]]
+    assert all(set(r) == ROW_KEYS for r in sent) and sum(len(r["timers"]) for r in sent) == 1
+
+    class Broken:
+        def timers(self, pid, transcript):
+            raise RuntimeError("ps failed")
+    b = C.collect(tmp_path, NOW, WordCache(), schedule=Broken())  # one failing source leaves the board up
+    assert b.groups and not any(r.timers for g in b.groups for r in g.rows)
+
+
 def test_collect_words_flow_into_rows(wired, monkeypatch, tmp_path):
     t = tmp_path / "t.jsonl"
     t.write_text(json.dumps({"type": "assistant"}) + "\n")
