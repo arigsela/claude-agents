@@ -9,6 +9,7 @@ from .checkpoint import WordCache, find_transcript
 from .config import profiles
 from .ended import ended_today
 from .model import Board, build_board, live_title, state_requests
+from .links import link_rules
 from .prlist import Found, PrBook
 from .prs import PrLinkCache, PrStatusCache, row_prs
 from .schedule import ScheduleCache
@@ -93,6 +94,7 @@ def collect(home: Path, now: datetime, words: WordCache, prlinks: PrLinkCache | 
 
     if prbook and prlinks and prstatus:
         board.open_prs = _safe("open_prs", read_open_prs, {})
+    board.link_owners = sorted(_safe("links", lambda: link_rules(home), {}))
     if usage is not None:
         ts = int(now.timestamp())
         if live_or_none is not None:

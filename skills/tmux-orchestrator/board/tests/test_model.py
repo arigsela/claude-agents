@@ -343,7 +343,7 @@ def test_to_json_has_no_text_fields():
     panes, lv = _two()
     b = build_board(lv, panes, {"%1": "idle", "%2": "working"}, {"s1": "DONE"}, [ended("e", "t")], CMDS)
     j = to_json(b, Seen())
-    assert set(j) == {"groups", "ended", "badge", "usage", "counts", "order", "open_prs"}
+    assert set(j) == {"groups", "ended", "badge", "usage", "counts", "order", "open_prs", "link_owners"}
     rj = j["groups"][0]["rows"][0]
     assert set(rj) == ROW_KEYS
     assert rj["state"] == "done" and rj["unseen"] is True  # idle, and its last reply starts DONE

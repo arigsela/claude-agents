@@ -345,6 +345,19 @@ must be logged in to an account that can read the repository. PRs it cannot read
 under the list ("2 more that gh cannot read") and not shown. A PR opened by hand, outside a
 conversation the board saw, is not listed. The list is kept in `~/.claude/board/open-prs.json`.
 
+A PR link opens in the Chrome profile the board runs in. To send one GitHub owner's PRs to
+another Chrome profile (a work profile, say), list the owner in `~/.claude/board/links.json`:
+
+```json
+[{"owner": "acme", "chrome_profile": "Profile 2"}]
+```
+
+`chrome_profile` is the profile's folder name (open `chrome://version` in that profile and read
+the last part of Profile Path) or the email address of the profile's account. For a listed owner
+the board's server opens the link, with `open -na "Google Chrome"`; it hands Chrome nothing but
+a GitHub pull request URL. Owners not listed open as before. The file is read again on every
+poll, so a change needs no restart.
+
 First run: this starts the server if it is not running and opens the window.
 
 ```bash

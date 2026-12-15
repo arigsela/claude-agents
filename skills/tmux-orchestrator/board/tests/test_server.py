@@ -189,7 +189,7 @@ async def test_bad_token_403_no_echo(client):
 async def test_api_board_cookie_no_store(client):
     r = await client.get("/api/board", headers=cookie(client))
     assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
-    assert set(await r.json()) == {"groups", "ended", "badge", "usage", "counts", "order", "open_prs"}
+    assert set(await r.json()) == {"groups", "ended", "badge", "usage", "counts", "order", "open_prs", "link_owners"}
 
 
 async def test_api_board_has_no_text_fields(client, source):
@@ -939,6 +939,37 @@ async def test_ws_jump_unexpected_failure_is_generic(make_client, source):
     ws = await connect(c)
     await ws.send_json({"type": "jump", "key": "pid:123"})
     assert await next_msg(ws, "error") == {"type": "error", "message": "jump failed"}
+    await ws.close()
+
+
+async def test_ws_link_opens_through_the_server_and_reports_refusals(make_client, tmp_path):
+    calls = []
+
+    def fake_link(url, home):
+        calls.append((url, home))
+        if url != "https://github.com/acme/app/pull/12":
+            raise servermod.LinkError("Not a GitHub pull request link")
+        return "Opened in the Chrome profile set for this owner."
+
+    c = await make_client(link_fn=fake_link, home=tmp_path)
+    ws = await connect(c)
+    await ws.send_json({"type": "link", "url": "https://github.com/acme/app/pull/12"})
+    assert (await next_msg(ws, "note"))["message"].startswith("Opened")
+    for url in ("https://evil.example/", None, ["x"]):
+        await ws.send_json({"type": "link", "url": url})
+        assert await next_msg(ws, "error") == {"type": "error", "message": "Not a GitHub pull request link"}
+    assert calls[0] == ("https://github.com/acme/app/pull/12", tmp_path) and len(calls) == 4
+    await ws.close()
+
+
+async def test_ws_link_unexpected_failure_is_generic(make_client):
+    def broken(url, home):
+        raise OSError("secret detail")
+
+    c = await make_client(link_fn=broken)
+    ws = await connect(c)
+    await ws.send_json({"type": "link", "url": "https://github.com/acme/app/pull/12"})
+    assert await next_msg(ws, "error") == {"type": "error", "message": "link failed"}
     await ws.close()
 
 

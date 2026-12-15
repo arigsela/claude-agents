@@ -478,6 +478,17 @@
   }
 
   // --- rendering ---
+  // A page can only open a link in its own Chrome profile. For an owner the server has a profile for, the server
+  // opens the pull request there.
+  function serverOpens(url) {
+    const m = /^https:\/\/github\.com\/([\w.-]+)\//.exec(url);
+    return !!m && (board.link_owners || []).includes(m[1].toLowerCase());
+  }
+  function openPr(url) {
+    if (serverOpens(url)) sendJson({ type: "link", url: url });
+    else window.open(url, "_blank", "noopener");
+  }
+
   // Active PRs only: the server sends those gh read as open and not a draft.
   function prChip(all) {
     const shown = all.filter((p) => p.state === "ready" && PR_URL.test(p.url));
@@ -489,7 +500,7 @@
       "\nClick to open" + (shown.length > 1 ? " the first" : "");
     chip.addEventListener("click", (e) => {
       e.stopPropagation();
-      window.open(shown[0].url, "_blank", "noopener");
+      openPr(shown[0].url);
     });
     return chip;
   }
@@ -510,6 +521,11 @@
     a.target = "_blank";
     a.rel = "noopener";
     a.title = `${p.repo}#${p.number}: open it on GitHub`;
+    a.addEventListener("click", (e) => {
+      if (!serverOpens(p.url)) return;  // the link itself opens it, in this profile
+      e.preventDefault();
+      sendJson({ type: "link", url: p.url });
+    });
     d.appendChild(a);
     d.appendChild(el("span", "repo", String(p.repo).split("/").pop()));
     const who = el("span", row ? "agent link" : "agent", p.agent);

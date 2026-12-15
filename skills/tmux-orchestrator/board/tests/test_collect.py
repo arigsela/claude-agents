@@ -143,6 +143,18 @@ def test_collect_open_prs_outlive_the_agent_that_opened_them(wired, monkeypatch,
     assert C.collect(tmp_path, NOW, WordCache()).open_prs == {}
 
 
+def test_collect_link_owners_come_from_the_links_file(wired, monkeypatch, tmp_path):
+    from board.model import Seen, to_json
+    monkeypatch.delenv("BOARD_STATE_DIR", raising=False)
+    assert C.collect(tmp_path, NOW, WordCache()).link_owners == []
+    state = tmp_path / ".claude" / "board"
+    state.mkdir(parents=True)
+    (state / "links.json").write_text(json.dumps([{"owner": "Zed", "chrome_profile": "Profile 2"},
+                                                  {"owner": "acme", "chrome_profile": "dev@example.com"}]))
+    b = C.collect(tmp_path, NOW, WordCache())
+    assert b.link_owners == ["acme", "zed"] and to_json(b, Seen())["link_owners"] == ["acme", "zed"]
+
+
 def test_collect_timers_flow_into_the_row_and_its_json(wired, monkeypatch, tmp_path):
     from board.model import ROW_KEYS, Seen, to_json
 

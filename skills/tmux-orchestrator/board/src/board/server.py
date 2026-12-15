@@ -28,6 +28,7 @@ from .launch import (LaunchError, clean_name, clean_prompt, folder_choices, new_
                      resolve_folder)
 from .model import Board, Row, Seen, to_json
 from .order import clean_keys, load_order, save_order
+from .links import LinkError, open_link
 from .prlist import PrBook
 from .prs import PrLinkCache, PrStatusCache
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
@@ -586,6 +587,22 @@ async def page_jump(app: web.Application, conn: Conn, key) -> None:
     conn.post(_note(note))
 
 
+async def page_link(app: web.Application, conn: Conn, url) -> None:
+    """Open a pull request in the Chrome profile set for its owner. link_fn refuses any other URL."""
+    ctx = app[CTX]
+    try:
+        note = await asyncio.to_thread(ctx.link_fn, url, ctx.home)
+    except LinkError as e:
+        conn.post(_error(str(e)))
+        return
+    except Exception as e:  # noqa: BLE001
+        log.warning("link failed: %s", type(e).__name__)
+        conn.post(_error("link failed"))
+        return
+    log.info("link opened in another Chrome profile")
+    conn.post(_note(note))
+
+
 async def page_order(app: web.Application, conn: Conn, keys) -> None:
     ctx = app[CTX]
     cleaned = clean_keys(keys)
@@ -618,6 +635,8 @@ async def on_page_message(app: web.Application, conn: Conn, raw: str) -> None:
         await page_resume(app, conn, msg.get("session_id"))
     elif kind == "jump":
         await page_jump(app, conn, msg.get("key"))
+    elif kind == "link":
+        await page_link(app, conn, msg.get("url"))
     elif kind == "order":
         await page_order(app, conn, msg.get("keys"))
     elif kind == "new-form":
@@ -861,13 +880,15 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
              claude_cmds: Callable[[], dict[str, str]] = _profile_cmds,
              jump_fn: Callable[[int, str], str] = jump, order_path: Path | None = None,
              pr_refresh: Callable[[], object] | None = None, pr_seconds: float = PR_SECONDS,
-             home: Path | None = None) -> web.Application:
+             home: Path | None = None, link_fn: Callable[[str, Path], str] = open_link) -> web.Application:
     """claude_cmds maps profile name to its claude command; resume and New use it. jump_fn brings an outside row's
     terminal forward. order_path keeps the dragged group order. pr_refresh looks up PR states in the background.
-    home is where New looks for ~/ and ~/git. Tests pass fakes for each."""
+    home is where New looks for ~/ and ~/git. link_fn opens a pull request in another Chrome profile. Tests pass
+    fakes for each."""
     app = web.Application(middlewares=[guard])
     app[CTX] = SimpleNamespace(token=token, port=port, collect_fn=collect_fn, poll_seconds=poll_seconds,
                                claude_cmds=claude_cmds, jump_fn=jump_fn, order_path=order_path,
+                               link_fn=link_fn,
                                home=home or Path.home(), shells=set(),
                                order=load_order(order_path) if order_path else [], pr_refresh=pr_refresh,
                                pr_seconds=pr_seconds, pr_task=None, seen=Seen(), board=None, last_json=None,

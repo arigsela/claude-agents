@@ -564,3 +564,26 @@ What was built:
 
 My calls, not Ari's: drafts shown, the fold, the 40% height, the count of unreadable PRs, and no manual tick
 boxes (the "checklist" is the state marks).
+
+## PR links in another Chrome profile (Ari, 2026-12-15)
+
+Ari's board runs in his personal Chrome profile, so every PR link opened there, and a client's PRs belong in the
+client's profile. A page cannot choose the profile a link opens in, so the server does it.
+
+Approaches considered:
+
+- By the repository's owner, from `links.json` in the state folder. Chosen.
+- By the conversation's Claude profile. Dropped: a conversation can work on a client's repository from the
+  personal Claude profile, and Ari's do.
+- Install the board in the other Chrome profile. Dropped: it only moves the problem to the personal PRs.
+
+What was built:
+
+- `links.py` reads `[{"owner", "chrome_profile"}]`. `chrome_profile` is a profile folder name or an account
+  email, checked against a fixed pattern so it cannot carry another Chrome switch.
+- The board's JSON lists the owners that have a rule (`link_owners`). For those, the row's PR chip and the Open
+  PRs list send `{"type": "link", "url"}` and the server runs
+  `open -na "Google Chrome" --args --profile-directory=<folder>` (or `--profile-email=<email>`) with the URL. Other
+  owners still open in the page.
+- The server opens only a URL that is exactly a GitHub pull request, and only for an owner with a rule.
+- Links printed inside a terminal are not changed.
