@@ -494,6 +494,77 @@
     return chip;
   }
 
+  // --- open PRs: every open PR the board's conversations opened, by group, kept after its conversation ends ---
+  const CHECKS = { pass: ["pr-ready", "Checks pass"], fail: ["pr-fail", "Checks fail"],
+    pending: ["pr-pending", "Checks running"] };
+  const REVIEW = { approved: ["approved", "pr-ready", "Approved"], changes: ["changes", "pr-fail", "Changes requested"],
+    required: ["review", "pr-wait", "Waiting for a review"] };
+  function prLine(p, row) {
+    const d = el("div", "pr-line");
+    const [dotCls, dotTitle] = CHECKS[p.checks] || ["pr-none", "No checks"];
+    const dot = el("span", `pr-dot ${dotCls}`);
+    dot.title = dotTitle;
+    d.appendChild(dot);
+    const a = el("a", null, `#${p.number}`);
+    a.href = p.url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.title = `${p.repo}#${p.number}: open it on GitHub`;
+    d.appendChild(a);
+    d.appendChild(el("span", "repo", String(p.repo).split("/").pop()));
+    const who = el("span", row ? "agent link" : "agent", p.agent);
+    who.title = row ? "Open its conversation" : "Its conversation is not on the board any more";
+    if (row) who.addEventListener("click", () => openRow(row));
+    d.appendChild(who);
+    if (p.draft) {
+      const c = el("span", "chip pr-wait", "draft");
+      c.title = "A draft: not ready for review";
+      d.appendChild(c);
+    }
+    const rv = REVIEW[p.review];
+    if (rv) {
+      const c = el("span", `chip ${rv[1]}`, rv[0]);
+      c.title = rv[2];
+      d.appendChild(c);
+    }
+    return d;
+  }
+
+  function renderPrs() {
+    const list = board.open_prs || {};
+    const items = (list.items || []).filter((p) => PR_URL.test(p.url));
+    const box = $("prs");
+    box.replaceChildren();
+    $("prs-title").textContent = `Open PRs (${items.length})`;
+    const groups = new Map((board.groups || []).map((g) => [g.key, g]));
+    const keys = [...groups.keys(), ...items.map((p) => p.group)].filter((k, i, all) => all.indexOf(k) === i);
+    for (const key of keys) {
+      const mine = items.filter((p) => p.group === key);
+      if (!mine.length) continue;
+      const g = groups.get(key);
+      const head = el("div", g ? "pr-group link" : "pr-group", key === "outside" ? "Outside tmux" : key);
+      head.title = g ? "Open its conversation" : "This orchestrator is not on the board any more";
+      if (g) head.addEventListener("click", () => openRow(g.rows[0]));
+      box.appendChild(head);
+      for (const p of mine) box.appendChild(prLine(p, g && g.rows.find((r) => r.name === p.agent)));
+    }
+    if (!items.length) box.appendChild(el("div", "empty", "None"));
+    if (list.unread) {
+      const n = el("div", "pr-note", `${list.unread} more that gh cannot read`);
+      n.title = "gh could not read these with its current login, so they may be open, merged or closed";
+      box.appendChild(n);
+    }
+  }
+  $("prs-title").addEventListener("click", () => {
+    const closed = $("prs-section").classList.toggle("closed");
+    $("prs-title").setAttribute("aria-expanded", String(!closed));
+    if (closed) localStorage.setItem("board.prsClosed", "1"); else localStorage.removeItem("board.prsClosed");
+  });
+  if (localStorage.getItem("board.prsClosed")) {
+    $("prs-section").classList.add("closed");
+    $("prs-title").setAttribute("aria-expanded", "false");
+  }
+
   // --- what is scheduled: a time and a one-line label for each waiting command, wake-up or cron job ---
   function dueText(epoch) {
     const d = new Date(epoch * 1000);
@@ -719,6 +790,7 @@
     ended.replaceChildren();
     for (const e of board.ended || []) ended.appendChild(endedEl(e));
     if (!(board.ended || []).length) ended.appendChild(el("div", "empty", "None"));
+    renderPrs();
 
     const badge = board.badge || 0;
     document.title = pageTitle(badge);

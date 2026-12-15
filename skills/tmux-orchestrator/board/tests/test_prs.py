@@ -2,7 +2,7 @@
 import json
 import subprocess
 
-from board.prs import PrLink, PrLinkCache, PrStatus, PrStatusCache, checks_summary, row_prs
+from board.prs import PrLink, PrLinkCache, PrStatus, PrStatusCache, checks_summary, review_summary, row_prs
 
 URL = "https://github.com/acme/app/pull/12"
 URL2 = "https://github.com/acme/app/pull/13"
@@ -122,6 +122,31 @@ def test_status_cache_failure_is_unknown_and_retried_later():
     assert c.refresh_due() == 0
     clock.t += 121
     assert c.refresh_due() == 1
+
+
+def test_status_cache_reads_the_review_decision():
+    base = {"state": "OPEN", "isDraft": False, "statusCheckRollup": []}
+    urls = {d: f"https://github.com/a/b/pull/{i}" for i, d in enumerate(
+        ("APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED", "", "SOMETHING_NEW"))}
+    gh = FakeGh({u: (0, {**base, "reviewDecision": d}) for d, u in urls.items()})
+    c = PrStatusCache(run=gh, clock=Clock(), ttl=120)
+    for u in urls.values():
+        c.get(u)
+    c.refresh_due()
+    argv = gh.calls[0]
+    assert "reviewDecision" in argv[argv.index("--json") + 1] and "latestReviews" in argv[argv.index("--json") + 1]
+    assert "body" not in argv[argv.index("--jq") + 1] and "author" not in argv[argv.index("--jq") + 1]
+    assert {d: c.get(u).review for d, u in urls.items()} == {
+        "APPROVED": "approved", "CHANGES_REQUESTED": "changes", "REVIEW_REQUIRED": "required", "": None,
+        "SOMETHING_NEW": None}
+
+
+def test_review_summary_falls_back_to_the_latest_reviews():
+    assert review_summary("", ["COMMENTED", "APPROVED"]) == "approved"
+    assert review_summary(None, ["APPROVED", "CHANGES_REQUESTED"]) == "changes"
+    assert review_summary("", ["COMMENTED", "DISMISSED", 3]) is None
+    assert review_summary("", None) is None and review_summary("", "APPROVED") is None
+    assert review_summary("REVIEW_REQUIRED", ["APPROVED"]) == "required"  # GitHub's decision wins
 
 
 def test_status_cache_caps_one_round():

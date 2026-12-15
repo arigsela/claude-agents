@@ -532,3 +532,35 @@ returns the panel to its default height.
 - Ended today lists orchestrators only. Ended agents are still matched to their dead panes for the row's resume
   command.
 
+## Open PRs list (Ari, 2026-12-15)
+
+Ari starts each day by asking one orchestrator which PRs are open, and wanted that as a constant list at the bottom
+left. He chose the PRs the board's own conversations opened over every open PR of his on GitHub.
+
+Approaches considered:
+
+- The PRs the board's conversations opened, kept after the conversation ends. Chosen: it answers "which PRs does
+  each agent have", and the links and the `gh` lookups were already there.
+- Every open PR he authored, from a GitHub search, with the agent named where known. It also finds PRs opened by
+  hand, but needs a search per account and `gh` has one active account. Not built; it can be added to the same
+  list later.
+
+What was built:
+
+- `prlist.PrBook` records each PR a row shows (URL, repository, number, group key, row name and role) in
+  `open-prs.json` in the state folder, and drops it when `gh` reads it as merged or closed. A row's own chip is
+  unchanged and still goes when the row does.
+- The first row to show a PR owns it, except that an agent takes it from an orchestrator or an outside row: an
+  orchestrator's transcript can name its agent's PR.
+- Drafts are listed and marked. The row chip still shows only PRs ready for review.
+- A PR `gh` has not read yet, or cannot read, is kept and not listed; the ones it cannot read are counted under the
+  list. Same rule as the row chip: a merged PR `gh` cannot see never shows as open.
+- Review state comes from the same `gh pr view` call: GitHub's review decision, or, where the branch asks for no
+  review and GitHub gives none, each reviewer's latest review. `--jq` keeps reviewer names and review text out of
+  the board's process.
+- The list holds at most 200 PRs; the oldest go first.
+- The page groups the list by board group, in the sidebar's order, then groups no longer on the board. The panel
+  sticks to the foot of the sidebar, takes at most 40% of its height, and folds (kept in `localStorage`).
+
+My calls, not Ari's: drafts shown, the fold, the 40% height, the count of unreadable PRs, and no manual tick
+boxes (the "checklist" is the state marks).

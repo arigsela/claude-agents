@@ -189,7 +189,7 @@ async def test_bad_token_403_no_echo(client):
 async def test_api_board_cookie_no_store(client):
     r = await client.get("/api/board", headers=cookie(client))
     assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
-    assert set(await r.json()) == {"groups", "ended", "badge", "usage", "counts", "order"}
+    assert set(await r.json()) == {"groups", "ended", "badge", "usage", "counts", "order", "open_prs"}
 
 
 async def test_api_board_has_no_text_fields(client, source):

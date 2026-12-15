@@ -97,6 +97,7 @@ class Board:
     groups: list[Group]
     ended: list[Ended]
     usage: dict = field(default_factory=dict)  # usage.UsageStore.snapshot(): plan usage per profile
+    open_prs: dict = field(default_factory=dict)  # prlist.PrBook.update(): open PRs, kept after their row ends
 
 
 def live_title(s: LiveSession) -> str:
@@ -307,5 +308,6 @@ def to_json(board: Board, seen: Seen, order: list[str] | None = None) -> dict:
         "badge": badge(board, seen),
         "usage": board.usage,
         "counts": counts(board),
+        "open_prs": board.open_prs,
         "order": list(order or []),
     }

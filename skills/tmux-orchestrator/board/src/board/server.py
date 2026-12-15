@@ -28,6 +28,7 @@ from .launch import (LaunchError, clean_name, clean_prompt, folder_choices, new_
                      resolve_folder)
 from .model import Board, Row, Seen, to_json
 from .order import clean_keys, load_order, save_order
+from .prlist import PrBook
 from .prs import PrLinkCache, PrStatusCache
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
 from .schedule import ScheduleCache
@@ -937,9 +938,9 @@ def main(argv: list[str] | None = None) -> None:
     state = state_dir(Path.home())
     token = load_or_create_token(state)
     words, prlinks, prstatus, schedule = WordCache(), PrLinkCache(), PrStatusCache(), ScheduleCache()
-    usage = UsageStore(state / "usage.json")
+    usage, prbook = UsageStore(state / "usage.json"), PrBook(state / "open-prs.json")
     app = make_app(token, args.port,
-                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage, schedule),
+                   lambda: collect(Path.home(), datetime.now(), words, prlinks, prstatus, usage, schedule, prbook),
                    order_path=state / "order.json", pr_refresh=prstatus.refresh_due)
     log.info("board listening on 127.0.0.1 and [::1] port %d, page http://%s/", args.port, page_host(args.port))
     web.run_app(app, sock=socks, access_log=None, print=None)
