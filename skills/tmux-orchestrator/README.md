@@ -278,6 +278,9 @@ none is still told apart: while any of its agents is working it shows the hollow
 such as "2 agents working", unless its last reply ends with a question, which keeps it green.
 
 Ended today lists orchestrators only. An agent that ended is restarted from its orchestrator.
+It shows one line per session, takes at most a quarter of the sidebar and scrolls past that.
+Hover a line for its resume command. Click the heading to hide or show the list; the board
+remembers that choice.
 
 The top bar shows plan usage per profile: the weekly limit, and the 5-hour one when Claude Code
 reports it. Each shows how much is left, a bar with a tick for how much of the week (or 5 hours)

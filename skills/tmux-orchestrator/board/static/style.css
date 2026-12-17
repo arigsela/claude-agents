@@ -140,11 +140,20 @@ button:hover { border-color: var(--dim); }
 #new-start { border-color: var(--blue); }
 #new-start:disabled { opacity: .5; cursor: default; }
 
-#ended-section { padding-bottom: 12px; }
-#ended-title { margin: 12px 10px 4px; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
-.ended-row { padding: 5px 10px; display: flex; flex-direction: column; gap: 2px; }
-.ended-row .line { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
-.ended-row code { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Ended today: capped with its own scroll, one line per session, so a busy day's ended sessions never push the
+   live conversations off screen. The resume command shows on hover; Copy still copies it. */
+#ended-section { flex: none; display: flex; flex-direction: column; max-height: 25%; min-height: 0;
+  border-top: 1px solid var(--line); }
+#ended-title { flex: none; padding: 8px 10px 4px; border: 0; border-radius: 0; background: none; text-align: left;
+  cursor: pointer; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+#ended-title::before { content: "\25BE  "; }
+#ended-section.closed #ended-title::before { content: "\25B8  "; }
+#ended-section.closed #ended { display: none; }
+#ended { min-height: 0; overflow-y: auto; padding-bottom: 8px; }
+.ended-row { padding: 3px 10px; display: flex; align-items: center; gap: 6px; }
+.ended-row .name { flex: 1; min-width: 0; }
+.ended-row .since, .ended-row .chip { flex: none; }
+.ended-row button { flex: none; padding: 0 6px; font-size: 11px; }
 .empty { padding: 4px 10px; color: var(--dim); }
 
 /* Open PRs: pinned to the foot of the sidebar, so it shows however long the list above it is. */
