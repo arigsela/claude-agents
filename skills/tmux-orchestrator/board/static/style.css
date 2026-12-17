@@ -122,6 +122,10 @@ button:hover { border-color: var(--dim); }
 .group.dragging { opacity: .4; }
 #side-head button[hidden] { display: none; }
 .row button { padding: 0 6px; font-size: 11px; }
+.rename-input { flex: 1; min-width: 0; font: inherit; font-size: 13px; color: var(--text); background: var(--bg);
+  border: 1px solid var(--blue); border-radius: 4px; padding: 1px 6px; }
+.rename-input:focus { outline: none; }
+.rename-input:disabled { opacity: .6; }
 
 #new-dialog { width: 460px; max-width: 90vw; padding: 16px; color: var(--text); background: var(--panel);
   border: 1px solid var(--line); border-radius: 8px; }

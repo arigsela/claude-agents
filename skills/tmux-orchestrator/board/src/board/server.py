@@ -31,6 +31,7 @@ from .order import clean_keys, load_order, save_order
 from .links import LinkError, open_link
 from .prlist import PrBook
 from .prs import PrLinkCache, PrStatusCache
+from .rename import RenameConflict, rename_orchestrator
 from .resume import ResumeConflict, resume_orchestrator, root_pane_of
 from .schedule import ScheduleCache
 from .term import PANE_RE, TermError, TmuxClient
@@ -400,6 +401,16 @@ def root_pane(board: Board | None, session) -> str | None:
     for g in board.groups:
         if g.kind == "tmux" and g.key == session and g.rows:
             return g.rows[0].pane  # build_board puts the root first
+    return None
+
+
+def rename_target(board: Board | None, pane) -> tuple[str, Row] | None:
+    """(tmux session name, head row) when pane is the root pane of a tmux group in the board and an orchestrator."""
+    if board is None or not isinstance(pane, str) or not PANE_RE.fullmatch(pane):
+        return None
+    for g in board.groups:
+        if g.kind == "tmux" and g.rows and g.rows[0].pane == pane and g.rows[0].role == "orchestrator":
+            return g.key, g.rows[0]
     return None
 
 
@@ -820,6 +831,47 @@ async def api_resume(request: web.Request) -> web.Response:
     return web.json_response({"pane": pane}, headers=NO_STORE)
 
 
+async def api_rename(request: web.Request) -> web.Response:
+    """Rename an orchestrator's tmux session, and its Claude session when Claude waits at its prompt."""
+    app = request.app
+    ctx = app[CTX]
+    body = await _json_body(request)
+    if body is None:
+        return web.json_response({"error": "bad request"}, status=400, headers=NO_STORE)
+    try:
+        new = clean_name(body.get("name"))  # the rule New uses, not a looser one
+    except LaunchError as e:
+        return web.json_response({"error": str(e)}, status=400, headers=NO_STORE)
+    target = rename_target(ctx.board, body.get("pane"))
+    if target is None:
+        return web.json_response({"error": "unknown orchestrator"}, status=404, headers=NO_STORE)
+    old, row = target
+    try:
+        async with ctx.resume_lock:
+            result = await asyncio.to_thread(rename_orchestrator, old, new, row.pane, row.state,
+                                             row.session_id is not None)
+    except RenameConflict:
+        return web.json_response({"error": f"A tmux session named {new} already exists"}, status=409,
+                                 headers=NO_STORE)
+    except Exception as e:  # noqa: BLE001
+        log.warning("rename failed session=%s: %s", old, type(e).__name__)
+        return web.json_response({"error": "rename failed"}, status=500, headers=NO_STORE)
+    if result["tmux"] == "renamed":
+        log.info("rename session=%s to=%s claude=%s", old, new, result["claude"])
+        if old in ctx.order:  # the renamed group keeps the place it was dragged to
+            ctx.order = [new if k == old else k for k in ctx.order if k != new]
+            if ctx.order_path is not None:
+                try:
+                    await asyncio.to_thread(save_order, ctx.order_path, ctx.order)
+                except OSError as e:
+                    log.warning("order not saved: %s", type(e).__name__)
+        try:
+            await refresh(app)
+        except Exception as e:  # noqa: BLE001
+            log.warning("collect failed: %s", type(e).__name__)
+    return web.json_response(result, headers=NO_STORE)
+
+
 async def poll_loop(app: web.Application) -> None:
     while True:
         try:
@@ -905,6 +957,7 @@ def make_app(token: str, port: int, collect_fn: Callable[[], Board], poll_second
     app.router.add_get("/ws/shell", shell_ws_handler)
     app.router.add_post("/api/open", api_open)
     app.router.add_post("/api/resume", api_resume)
+    app.router.add_post("/api/rename", api_rename)
     for name in ("manifest.webmanifest", "sw.js", "offline.html"):
         app.router.add_get("/" + name, _static_root(name))
     app.router.add_get("/static/{path:.+}", static_file)

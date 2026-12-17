@@ -1218,3 +1218,139 @@ async def test_cmd_click_finds_the_wrapped_path_in_the_pane_under_it(live, make_
         assert await next_msg(ws, "doc-none") == {"type": "doc-none"}
     await ws.close()
 
+
+
+# --- POST /api/rename ---
+
+def rename_board(source, **row_kw):
+    source.board = Board(groups=[Group("orch-a", "tmux", [
+        mkrow("%5", "orch-a", **{"session_id": "sid-1", **row_kw}),
+        mkrow("%6", "orch-a", role="agent", session_id="sid-2"),
+    ]), Group("outside", "outside", [mkrow(None, None, key="pid:7", role="outside")])], ended=[])
+
+
+@pytest.fixture
+def rename_calls(monkeypatch):
+    calls = []
+
+    def fake(old, new, pane, state, has_claude):
+        calls.append((old, new, pane, state, has_claude))
+        return {"tmux": "renamed", "claude": "renamed", "reason": None}
+
+    monkeypatch.setattr(servermod, "rename_orchestrator", fake)
+    return calls
+
+
+async def test_api_rename_runs_for_a_root_orchestrator_pane(client, source, rename_calls):
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    for headers in (BEARER, page_headers(client)):
+        rename_calls.clear()
+        r = await client.post("/api/rename", headers=headers, json={"pane": "%5", "name": "orch-b"})
+        assert r.status == 200
+        assert await r.json() == {"tmux": "renamed", "claude": "renamed", "reason": None}
+        assert rename_calls == [("orch-a", "orch-b", "%5", State.YOUR_TURN, True)]
+
+
+async def test_api_rename_refuses_other_auth_and_origins(client, source, rename_calls):
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    body = {"pane": "%5", "name": "orch-b"}
+    assert (await client.post("/api/rename", json=body)).status == 401
+    assert (await client.post("/api/rename", headers=page(client), json=body)).status == 401
+    assert (await client.post("/api/rename", headers={"Cookie": f"board_auth={TOKEN}"}, json=body)).status == 401
+    assert (await client.post("/api/rename", headers={**page(client), **BEARER}, json=body)).status == 401
+    for origin in (f"http://127.0.0.1:{client.bport}", f"http://localhost:{client.bport}", "http://evil.example"):
+        h = {**cookie(client), "Origin": origin}
+        assert (await client.post("/api/rename", headers=h, json=body)).status == 403, origin
+    assert (await client.post("/api/rename", headers=cookie(client), json=body)).status == 403  # no Origin
+    assert rename_calls == []
+
+
+async def test_api_rename_validates_the_name_with_the_rule_new_uses(client, source, rename_calls):
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    for bad in ("", "-x", "a b", "a.b", "a:b", "x" * 65, "a;b", None, 5, ["a"]):
+        r = await client.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": bad})
+        assert r.status == 400, bad
+        assert "Name:" in (await r.json())["error"]
+    assert (await client.post("/api/rename", headers=BEARER, json={"pane": "%5"})).status == 400
+    assert (await client.post("/api/rename", headers=BEARER, data=b"not json")).status == 400
+    assert (await client.post("/api/rename", headers=BEARER, json=["%5"])).status == 400
+    assert rename_calls == []
+
+
+async def test_api_rename_only_for_a_listed_root_orchestrator(client, source, rename_calls):
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    for pane in ("%6", "%99", "pid:7", "%5; rm", "", None, 5):  # an agent pane, unknown, outside, junk
+        r = await client.post("/api/rename", headers=BEARER, json={"pane": pane, "name": "orch-b"})
+        assert r.status == 404, pane
+    assert rename_calls == []
+    source.board = Board(groups=[], ended=[])
+    await asyncio.sleep(0.2)
+    assert (await client.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-b"})).status == 404
+
+
+async def test_api_rename_conflict_is_409_and_failure_500(client, source, monkeypatch):
+    rename_board(source)
+    await asyncio.sleep(0.2)
+
+    def clash(*a):
+        raise servermod.RenameConflict("orch-b")
+
+    monkeypatch.setattr(servermod, "rename_orchestrator", clash)
+    r = await client.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-b"})
+    assert r.status == 409 and "already exists" in (await r.json())["error"]
+
+    def boom(*a):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(servermod, "rename_orchestrator", boom)
+    r = await client.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-b"})
+    assert r.status == 500 and await r.json() == {"error": "rename failed"}
+
+
+async def test_api_rename_passes_the_rows_state_and_claude(client, source, rename_calls):
+    rename_board(source, state=State.WORKING, session_id=None)
+    await asyncio.sleep(0.2)
+    await client.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-b"})
+    assert rename_calls == [("orch-a", "orch-b", "%5", State.WORKING, False)]
+
+
+async def test_api_rename_keeps_the_dragged_place(make_client, source, rename_calls, tmp_path):
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps(["other", "orch-a", "last"]))
+    c = await make_client(order_path=order)
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    assert (await c.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-b"})).status == 200
+    assert json.loads(order.read_text()) == ["other", "orch-b", "last"]
+
+
+async def test_api_rename_a_no_op_leaves_the_order_alone(make_client, source, monkeypatch, tmp_path):
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps(["orch-a"]))
+    monkeypatch.setattr(servermod, "rename_orchestrator", lambda *a: {
+        "tmux": "unchanged", "claude": "skipped", "reason": "the name is already that"})
+    c = await make_client(order_path=order)
+    rename_board(source)
+    await asyncio.sleep(0.2)
+    r = await c.post("/api/rename", headers=BEARER, json={"pane": "%5", "name": "orch-a"})
+    assert r.status == 200 and (await r.json())["tmux"] == "unchanged"
+    assert json.loads(order.read_text()) == ["orch-a"]
+
+
+async def test_api_rename_end_to_end_on_a_private_tmux(isolated_tmux, client, source, monkeypatch):
+    t = isolated_tmux
+    t.run("new-session", "-d", "-s", "orch-a", "-x", "100", "-y", "30", "cat")
+    pane = t.run("display", "-p", "-t", "=orch-a:", "#{pane_id}").strip()
+    source.board = Board(groups=[Group("orch-a", "tmux", [mkrow(pane, "orch-a", session_id="sid-1")])], ended=[])
+    await asyncio.sleep(0.2)
+    monkeypatch.setattr("board.rename.ENTER_DELAY", 0.05)
+    r = await client.post("/api/rename", headers=BEARER, json={"pane": pane, "name": "orch-b"})
+    assert r.status == 200 and await r.json() == {"tmux": "renamed", "claude": "renamed", "reason": None}
+    assert t.run("list-sessions", "-F", "#{session_name}").split().count("orch-b") == 1
+    await until(lambda: "/rename orch-b" in t.run("capture-pane", "-p", "-t", pane))
+    r = await client.post("/api/rename", headers=BEARER, json={"pane": pane, "name": "t"})
+    assert r.status == 409

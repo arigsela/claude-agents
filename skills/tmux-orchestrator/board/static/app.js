@@ -31,6 +31,7 @@
   let resizeTimer = null;
   let dragged = null;        // the group element being dragged; renders wait until it drops
   let pendingRender = false;
+  let renaming = null;       // the rename input being edited; renders wait until it closes
   const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
   // --- terminal ---
@@ -169,6 +170,12 @@
     const s = $("status");
     s.textContent = text || "";
     s.classList.toggle("err", !!isError);
+  }
+  let noteTimer = null;
+  function note(text, isError) {  // a status line that clears itself, unless something else replaced it first
+    setStatus(text, isError);
+    clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { if ($("status").textContent === text) setStatus(""); }, 8000);
   }
 
   // --- connection ---
@@ -742,7 +749,62 @@
   }
   $("auto-order").addEventListener("click", () => sendJson({ type: "order", keys: [] }));
 
-  function rowEl(r, busy) {  // busy: how many rows of its group are working
+  // --- Rename: the tmux session name, and Claude's own session name when it waits at its prompt. The server
+  // checks the name again and decides whether /rename may be typed; the page only asks. ---
+  async function submitRename(r, name) {
+    try {
+      const resp = await fetch("/api/rename", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pane: r.pane, name }),
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (e) { /* not JSON: the status line below says it failed */ }
+      if (!resp.ok) return note(String(data.error || `Rename failed (${resp.status})`), true);
+      if (data.tmux === "unchanged") return note(`Already named ${name}`, false);
+      if (data.claude === "renamed") return note(`Renamed to ${name}`, false);
+      note(`Renamed the tmux session; type /rename ${name} in the conversation when it is idle` +
+        (data.reason ? ` (${data.reason})` : ""), false);
+    } catch (e) {
+      note("Rename failed: the board is not reachable", true);
+    }
+  }
+
+  function startRename(d, r, tmuxName) {
+    if (renaming) return;
+    const body = d.querySelector(".body");
+    const input = el("input", "rename-input");
+    input.type = "text";
+    input.value = tmuxName;
+    input.maxLength = 64;
+    input.spellcheck = false;
+    input.setAttribute("aria-label", "New tmux session name");
+    input.title = "Enter to rename, Esc to cancel";
+    renaming = input;
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      renaming = null;
+      render();
+    };
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      const name = input.value.trim();
+      if (!name || name === tmuxName) return close();
+      input.disabled = true;
+      submitRename(r, name).finally(close);
+    });
+    input.addEventListener("blur", () => { if (!input.disabled && document.hasFocus()) close(); });
+    body.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  function rowEl(r, busy, tmuxName) {  // busy: how many rows of its group are working
     const d = el("div", `row s-${r.state}${r.unseen ? " unseen" : ""}${r.role === "agent" ? " agent" : ""}${r.pane && r.pane === lastPane ? " selected" : ""}`);
     d.title = r.title || r.name || "";
     const dot = el("span", "dot");
@@ -765,6 +827,12 @@
     if (r.resume_button && r.session_id) {
       const b = el("button", null, "Resume");
       b.addEventListener("click", (e) => { e.stopPropagation(); resume(r.session_id); });
+      d.appendChild(b);
+    }
+    if (r.role === "orchestrator" && r.pane && tmuxName) {
+      const b = el("button", null, "Rename");
+      b.title = "Rename the tmux session and the conversation";
+      b.addEventListener("click", (e) => { e.stopPropagation(); startRename(d, r, tmuxName); });
       d.appendChild(b);
     }
     d.addEventListener("click", () => openRow(r));
@@ -790,7 +858,7 @@
   }
 
   function render() {
-    if (dragged) {
+    if (dragged || renaming) {
       pendingRender = true;
       return;
     }
@@ -803,7 +871,7 @@
       wrap.dataset.key = g.key;
       wrap.appendChild(el("div", "group-head", g.kind === "outside" ? "Outside tmux" : g.key));
       const busy = g.rows.filter((x) => x.state === "working").length;
-      for (const r of g.rows) wrap.appendChild(rowEl(r, busy));
+      for (const r of g.rows) wrap.appendChild(rowEl(r, busy, g.kind === "tmux" ? g.key : null));
       addDrag(wrap);
       groups.appendChild(wrap);
     }

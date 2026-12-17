@@ -303,6 +303,16 @@ and those under `~/git`), a profile when you have more than one, and an optional
 It does what `tmux-claude` does, then opens the new conversation. A name that is already on the
 board opens that conversation instead of starting anything.
 
+Rename (on an orchestrator row) changes both of its names: the tmux session name, which is the
+heading of its group, and Claude Code's session name, which is the row's title. Type a new name in
+the box that opens (Enter renames, Esc cancels); it follows the same rule as New. The board renames
+the tmux session, then types `/rename <name>` and Enter into the conversation, but only when Claude
+waits at its own prompt with nothing on its input line. If Claude is working, shows a trust,
+permission or question prompt, has text typed on its input line, or no longer runs, only the tmux
+session is renamed and the board says to type `/rename <name>` yourself when it is idle. A name that
+another tmux session already holds is refused and nothing changes. `agents.sh` reads the Claude
+session name live from the pane, so a renamed session keeps working.
+
 Shell (top right, or Ctrl+`) opens a shell panel under the terminal, for commands you run
 yourself next to a conversation: `aws`, `tofu`, `git` and the like. It is your login shell in a
 tmux session named `board-shell`, so it has your usual `PATH`, aliases and functions.
@@ -429,6 +439,10 @@ Security model:
   cookie is ever set for `127.0.0.1`.
 - The page cannot be framed. It sends only pane ids, session names, Claude session ids, outside
   row keys and keystrokes, never a command line.
+- Rename types only `/rename <name>` and Enter, with the name checked by the rule New uses, into a
+  listed orchestrator's root pane, and only when the pane shows Claude at its idle prompt with an
+  empty input line. It runs `tmux rename-session` and `tmux send-keys` as argument lists, and never
+  writes Claude Code's session files or transcripts.
 - A click on an outside row runs `ps`, then `osascript` (Ghostty) or `open -a` (other apps), only
   for a process the current board lists outside tmux. The tty goes to the script as an argument,
   never as script text.
