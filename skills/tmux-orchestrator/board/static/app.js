@@ -580,6 +580,15 @@
     $("prs-section").classList.add("closed");
     $("prs-title").setAttribute("aria-expanded", "false");
   }
+  $("ended-title").addEventListener("click", () => {
+    const closed = $("ended-section").classList.toggle("closed");
+    $("ended-title").setAttribute("aria-expanded", String(!closed));
+    if (closed) localStorage.setItem("board.endedClosed", "1"); else localStorage.removeItem("board.endedClosed");
+  });
+  if (localStorage.getItem("board.endedClosed")) {
+    $("ended-section").classList.add("closed");
+    $("ended-title").setAttribute("aria-expanded", "false");
+  }
 
   // --- what is scheduled: a time and a one-line label for each waiting command, wake-up or cron job ---
   function dueText(epoch) {
@@ -764,23 +773,19 @@
 
   function endedEl(e) {
     const d = el("div", "ended-row");
-    const line = el("div", "line");
-    line.appendChild(el("span", "name", e.title));
-    if (e.profile && e.profile !== "claude") line.appendChild(el("span", "chip profile", e.profile));
+    if (e.command) d.title = e.command;
+    d.appendChild(el("span", "name", e.title));
+    if (e.profile && e.profile !== "claude") d.appendChild(el("span", "chip profile", e.profile));
     const t = new Date(e.ended_at * 1000);
-    line.appendChild(el("span", "since", t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })));
-    d.appendChild(line);
-    if (e.command) d.appendChild(el("code", null, e.command));
-    const actions = el("div", "line");
+    d.appendChild(el("span", "since", t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })));
     const c = el("button", null, "Copy");
     c.addEventListener("click", () => copy(e.command, c));
-    actions.appendChild(c);
+    d.appendChild(c);
     if (e.role === "orchestrator") {
       const b = el("button", null, "Resume");
       b.addEventListener("click", () => resume(e.session_id));
-      actions.appendChild(b);
+      d.appendChild(b);
     }
-    d.appendChild(actions);
     return d;
   }
 
@@ -806,6 +811,7 @@
     ended.replaceChildren();
     for (const e of board.ended || []) ended.appendChild(endedEl(e));
     if (!(board.ended || []).length) ended.appendChild(el("div", "empty", "None"));
+    $("ended-title").textContent = `Ended today (${(board.ended || []).length})`;
     renderPrs();
 
     const badge = board.badge || 0;
