@@ -119,6 +119,42 @@ def test_collect_prs_and_usage_flow_into_the_board(wired, monkeypatch, tmp_path)
     assert b.usage["claude"]["seven_day"]["used"] == 30
 
 
+def test_collect_open_prs_outlive_the_agent_that_opened_them(wired, monkeypatch, tmp_path):
+    from board.model import Seen, to_json
+    from board.prlist import PrBook
+    from board.prs import PrLinkCache, PrStatus, PrStatusCache
+    url = "https://github.com/a/b/pull/7"
+    t = tmp_path / "t.jsonl"
+    t.write_text(json.dumps({"type": "pr-link", "prUrl": url, "prRepository": "a/b", "prNumber": 7}) + "\n")
+    monkeypatch.setattr(C, "find_transcript", lambda home, sid: t if sid == "s2" else None)
+    status = PrStatusCache(run=lambda *a, **k: None)
+    status._status[url] = (PrStatus("OPEN", False, "pass", "changes"), 0.0)
+    links, book = PrLinkCache(), PrBook(tmp_path / "open-prs.json")
+    b = C.collect(tmp_path, NOW, WordCache(), prlinks=links, prstatus=status, prbook=book)
+    want = {"unread": 0, "items": [{"url": url, "repo": "a/b", "number": 7, "group": "orch-a", "agent": "agent1",
+                                    "draft": False, "checks": "pass", "review": "changes"}]}
+    assert b.open_prs == want and to_json(b, Seen())["open_prs"] == want
+    monkeypatch.setattr(C, "read_live_sessions", lambda profs: [_live(1, "orch-a", "%1", "orch-a")])
+    monkeypatch.setattr(C, "list_panes", lambda: [_pane("%1", "orch-a", "orchestrator")])
+    monkeypatch.setattr(C, "ended_today", lambda *a, **k: [])
+    b = C.collect(tmp_path, NOW, WordCache(), prlinks=links, prstatus=status, prbook=book)
+    assert _keys(b) == {"orch-a": ["orch-a"]} and b.open_prs == want
+    assert status._wanted == {url}  # still looked up, so a merge takes it off the list
+    assert C.collect(tmp_path, NOW, WordCache()).open_prs == {}
+
+
+def test_collect_link_owners_come_from_the_links_file(wired, monkeypatch, tmp_path):
+    from board.model import Seen, to_json
+    monkeypatch.delenv("BOARD_STATE_DIR", raising=False)
+    assert C.collect(tmp_path, NOW, WordCache()).link_owners == []
+    state = tmp_path / ".claude" / "board"
+    state.mkdir(parents=True)
+    (state / "links.json").write_text(json.dumps([{"owner": "Zed", "chrome_profile": "Profile 2"},
+                                                  {"owner": "acme", "chrome_profile": "dev@example.com"}]))
+    b = C.collect(tmp_path, NOW, WordCache())
+    assert b.link_owners == ["acme", "zed"] and to_json(b, Seen())["link_owners"] == ["acme", "zed"]
+
+
 def test_collect_timers_flow_into_the_row_and_its_json(wired, monkeypatch, tmp_path):
     from board.model import ROW_KEYS, Seen, to_json
 

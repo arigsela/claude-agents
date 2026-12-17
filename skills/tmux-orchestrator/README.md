@@ -330,6 +330,34 @@ dot-folder other than `.claude`, `.github` and `.superpowers`.
 Drag a group by its heading to move it. The order is kept in `~/.claude/board/order.json`, new
 groups appear at the bottom, and Reset order goes back to the order the sessions started in.
 
+Open PRs, at the foot of the sidebar, lists every open pull request your conversations opened,
+under the orchestrator and the agent that opened it. A PR stays on the list after its agent or its
+orchestrator ends, until it is merged or closed, so the list is the same in the morning as it was
+the night before. Each line has:
+
+- a dot for its checks: green pass, yellow running, red fail, grey none;
+- its number, which opens it on GitHub;
+- its repository and the agent, which opens that agent's conversation while it is on the board;
+- `draft`, and its review: `approved`, `changes` (changes requested) or `review` (waiting for one).
+
+The heading folds the list. The board asks `gh` about each PR about every two minutes, so `gh`
+must be logged in to an account that can read the repository. PRs it cannot read are counted
+under the list ("2 more that gh cannot read") and not shown. A PR opened by hand, outside a
+conversation the board saw, is not listed. The list is kept in `~/.claude/board/open-prs.json`.
+
+A PR link opens in the Chrome profile the board runs in. To send one GitHub owner's PRs to
+another Chrome profile (a work profile, say), list the owner in `~/.claude/board/links.json`:
+
+```json
+[{"owner": "acme", "chrome_profile": "Profile 2"}]
+```
+
+`chrome_profile` is the profile's folder name (open `chrome://version` in that profile and read
+the last part of Profile Path) or the email address of the profile's account. For a listed owner
+the board's server opens the link, with `open -na "Google Chrome"`; it hands Chrome nothing but
+a GitHub pull request URL. Owners not listed open as before. The file is read again on every
+poll, so a change needs no restart.
+
 First run: this starts the server if it is not running and opens the window.
 
 ```bash

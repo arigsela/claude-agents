@@ -147,9 +147,33 @@ button:hover { border-color: var(--dim); }
 .ended-row code { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty { padding: 4px 10px; color: var(--dim); }
 
+/* Open PRs: pinned to the foot of the sidebar, so it shows however long the list above it is. */
+#prs-section { margin-top: auto; position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column;
+  max-height: 40%; background: var(--panel); border-top: 1px solid var(--line); }
+#prs-title { flex: none; padding: 8px 10px 4px; border: 0; background: none; text-align: left; cursor: pointer;
+  font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+#prs-title::before { content: "\25BE  "; }
+#prs-section.closed #prs-title::before { content: "\25B8  "; }
+#prs-section.closed #prs { display: none; }
+#prs { overflow-y: auto; padding-bottom: 8px; }
+.pr-group { padding: 4px 10px 0; font-size: 12px; color: var(--dim); }
+.pr-group.link, .pr-line .agent.link { cursor: pointer; }
+.pr-group.link:hover, .pr-line .agent.link:hover { color: var(--text); }
+.pr-line { padding: 2px 10px 2px 18px; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: baseline; }
+.pr-line .pr-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  align-self: center; }
+.pr-line .pr-none { color: var(--grey); }
+.pr-line a { color: var(--text); text-decoration: none; }
+.pr-line a:hover { text-decoration: underline; }
+.pr-line .repo, .pr-line .agent { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; max-width: 110px; }
+.pr-line .chip { background: none; border: 1px solid currentColor; white-space: nowrap; }
+.pr-line .chip.pr-wait { color: var(--dim); }
+.pr-note { padding: 4px 10px 0; color: var(--dim); font-size: 11px; }
+
 body.collapsed #sidebar { width: 40px; overflow-x: hidden; }
 body.collapsed #side-title, body.collapsed #next-waiting, body.collapsed #new-orch, body.collapsed .group-head,
-body.collapsed #ended-section, body.collapsed .row .body, body.collapsed .row button { display: none; }
+body.collapsed #ended-section, body.collapsed #prs-section, body.collapsed .row .body, body.collapsed .row button { display: none; }
 body.collapsed #side-head { justify-content: center; padding: 8px 0; }
 body.collapsed .row, body.collapsed .row.agent { padding: 6px 0; justify-content: center; }
 

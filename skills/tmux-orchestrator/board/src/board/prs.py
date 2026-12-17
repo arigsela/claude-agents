@@ -21,6 +21,10 @@ ROUND_LIMIT = 10     # gh calls in one refresh
 DONE_STATES = ("CLOSED", "MERGED")
 FAIL = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 PENDING = {"PENDING", "EXPECTED"}
+REVIEW = {"APPROVED": "approved", "CHANGES_REQUESTED": "changes", "REVIEW_REQUIRED": "required"}
+GH_FIELDS = "state,isDraft,statusCheckRollup,reviewDecision,latestReviews"
+# gh keeps each reviewer's name and review text; only the review states come out of it
+GH_JQ = "{state, isDraft, statusCheckRollup, reviewDecision, reviews: [.latestReviews[]?.state]}"
 
 
 class PrLink(NamedTuple):
@@ -33,6 +37,7 @@ class PrStatus(NamedTuple):
     state: str          # OPEN, CLOSED, MERGED, or UNKNOWN when gh could not read it
     draft: bool
     checks: str | None  # pass, fail, pending, none; None when unknown
+    review: str | None = None  # approved, changes, required; None when no review is asked for, or unknown
 
 
 def _link(rec) -> PrLink | None:
@@ -105,6 +110,18 @@ def checks_summary(rollup) -> str:
     return "none"
 
 
+def review_summary(decision, reviews) -> str | None:
+    """GitHub's own decision when it gives one. It gives none where the branch asks for no review, so then each
+    reviewer's latest review decides: any that asks for changes, else any approval."""
+    if decision in REVIEW:
+        return REVIEW[decision]
+    states = {s for s in reviews if isinstance(s, str)} if isinstance(reviews, list) else set()
+    for s in ("CHANGES_REQUESTED", "APPROVED"):
+        if s in states:
+            return REVIEW[s]
+    return None
+
+
 def _gh_env() -> dict[str, str]:
     return {**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "NO_COLOR": "1"}
 
@@ -141,7 +158,7 @@ class PrStatusCache:
 
     def _fetch(self, url: str) -> PrStatus:
         try:
-            r = self._run(["gh", "pr", "view", url, "--json", "state,isDraft,statusCheckRollup"],
+            r = self._run(["gh", "pr", "view", url, "--json", GH_FIELDS, "--jq", GH_JQ],
                           capture_output=True, text=True, timeout=GH_TIMEOUT, env=_gh_env())
             d = json.loads(r.stdout) if r.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -149,7 +166,8 @@ class PrStatusCache:
         state = d.get("state") if isinstance(d, dict) else None
         if state not in ("OPEN", *DONE_STATES):
             return PrStatus("UNKNOWN", False, None)
-        return PrStatus(state, d.get("isDraft") is True, checks_summary(d.get("statusCheckRollup")))
+        return PrStatus(state, d.get("isDraft") is True, checks_summary(d.get("statusCheckRollup")),
+                        review_summary(d.get("reviewDecision"), d.get("reviews")))
 
     def refresh_due(self, limit: int = ROUND_LIMIT) -> int:
         due = self._due()[:limit]
