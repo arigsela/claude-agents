@@ -4,7 +4,7 @@ A paused task's graph state is in the checkpoint (``AsyncSqliteSaver`` at
 ``settings.checkpoint_db``). What the executor carries across the pause beside it,
 the task's ``CostLedger`` and its replay memo, is kept here: in memory, for a
 resume in the same process, and in a table of the same sqlite db, for a resume
-after a restart (kagent alpha14 snapshots persist /data only, never process
+after a restart (kagent snapshots persist /data only, never process
 memory). Without a db (tests, local runs) it is memory only.
 
 The memo's values are encoded kind by kind, as the graph and the tool belt put

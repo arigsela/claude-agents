@@ -4,13 +4,13 @@ kagent 1.0 does not let a Harness carry secrets (env entries are literal values
 only) and caps an actor at 32 environment variables, most of which kagent
 itself sets. So almost everything comes from two places:
 
-- ``KAGENT_CONFIG_JSON``: kagent v1.0.0-alpha14's ``ADKConfig``
+- The bootstrap bundle (``bootstrap.py``): kagent v1.1.0's ``ADKConfig``
   (proto/kagent/config/v1/adk.proto), written by the BYO compiler in ProtoJSON
   with proto field names. ``runtime`` holds the process settings (controller URL,
   agent name, namespace, A2A port); ``agent`` is the AgentTemplate compiled (model,
-  instruction, MCP tool bindings with their URLs and tool filters). alpha14 sets no
-  ``KAGENT_API_URL``/``KAGENT_NAME``/``KAGENT_PORT``, so none are read. ProtoJSON
-  omits zero values: an absent bool is false and an absent string is empty.
+  instruction, MCP tool bindings with their URLs and tool filters). The environment
+  holds only its descriptor, ``KAGENT_BOOTSTRAP_JSON``. ProtoJSON omits zero values:
+  an absent bool is false and an absent string is empty.
 - Code defaults, overridable by a handful of literal ``DOCS_CHECKER_*`` env values.
 
 Secrets never appear: the egress gateway injects ``x-api-key`` for the model
@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from docs_checker.bootstrap import check_shape, load_adk_config
 from docs_checker.levers import Levers, parse_levers
 
 # The A2A gRPC port the gateway dials (fixed by the BYO contract) and the
@@ -97,10 +98,11 @@ class Settings:
     run_budget_all_usd: float = 1.00
     run_budget_doc_usd: float = 0.10
     max_calls_per_doc: int = 12
-    # Where this process listens, as "host:port"; empty means the runtime port on every
-    # interface and the probe port. docs_checker.front runs the server on loopback.
+    # Where A2A listens, as "host:port"; empty means the runtime port on every interface.
+    # docs_checker.front runs the server on a loopback port.
     listen_a2a: str = ""
-    listen_ready: str = ""
+    # The largest A2A request in bytes; None selects kagent-core's default, 0 is no limit.
+    max_content_length: int | None = None
     concurrency: int = 4
     http_timeout_s: float = 60.0
     tool_timeout_s: float = 30.0
@@ -116,7 +118,7 @@ class Settings:
     # Ruling S1: GitHub does not index arigsela/kubernetes, so the search fallback
     # is off unless DOCS_CHECKER_SEARCH says otherwise (and then only at HEAD).
     search_enabled: bool = False
-    # kagent alpha14 snapshots persist only /data between turns.
+    # kagent snapshots persist only /data between turns.
     data_dir: str = "/data/docs-checker"
     checkpoint_db: str = "/data/docs-checker/checkpoints.sqlite"
     # A test seam, off unless set: every model response comes from the cassettes in this
@@ -156,21 +158,24 @@ def _server_name(url: str, index: int) -> str:
     return host.split(".")[0] or f"mcp-{index}"
 
 
-def _adk_config(env: Mapping[str, str]) -> tuple[dict, dict]:
-    """Return ``(runtime, agent)`` from the alpha14 ``ADKConfig``; both empty locally.
+def _adk_config(env: Mapping[str, str], config: dict | None) -> tuple[dict, dict]:
+    """Return ``(runtime, agent)`` from the ``ADKConfig``; both empty locally.
 
-    Any other top-level field means another contract, such as alpha11's bare
-    ``AgentConfig``, whose controller has no ``kagent.runtime.v1`` TaskStore. Fail
-    at startup rather than run locally, with an in-memory store and no tools.
+    ``KAGENT_CONFIG_JSON`` is how controllers before v1.1.0 delivered it. Their
+    TaskStore authenticates runtimes another way, so fail at startup under one rather
+    than run locally, with an in-memory store and no tools.
     """
-    raw = json.loads(env.get("KAGENT_CONFIG_JSON") or "{}")
-    if not isinstance(raw, dict) or not set(raw) <= {"runtime", "agent"}:
-        found = sorted(raw)[:6] if isinstance(raw, dict) else [type(raw).__name__]
-        raise ValueError(
-            "KAGENT_CONFIG_JSON is not a kagent v1.0.0-alpha14 ADKConfig ({runtime, agent}); "
-            f"found: {', '.join(found)}"
-        )
-    return raw.get("runtime") or {}, raw.get("agent") or {}
+    if config is None and env.get("KAGENT_BOOTSTRAP_JSON"):
+        config = load_adk_config()
+    if config is None:
+        if env.get("KAGENT_CONFIG_JSON"):
+            raise ValueError(
+                "KAGENT_CONFIG_JSON is set: this controller predates kagent v1.1.0, which "
+                "delivers the config through KAGENT_BOOTSTRAP_JSON; this image needs v1.1.0"
+            )
+        return {}, {}
+    check_shape(config)
+    return config.get("runtime") or {}, config.get("agent") or {}
 
 
 def _prompt_cache(model: dict) -> tuple[bool, str]:
@@ -197,6 +202,10 @@ def parse_mcp_servers(agent: dict, env: Mapping[str, str]) -> tuple[McpServer, .
         url = params.get("url") or ""
         if not url:
             continue
+        if binding.get("token_passthrough"):
+            # The caller's bearer token would have to be forwarded to this server. This
+            # runtime never does, so refuse it here instead of failing every tool call.
+            raise ValueError(f"the MCP binding {url} asks for token passthrough: not supported")
         name = _server_name(url, index)
         if names.get(name, url) != url:
             # Same host, different endpoint: a distinct server, so a distinct name
@@ -262,8 +271,8 @@ def _replay_dir(value: str) -> str:
     return value
 
 
-def _runtime(env: Mapping[str, str]) -> str:
-    default = "kagent" if env.get("KAGENT_CONFIG_JSON") else "local"
+def _runtime(env: Mapping[str, str], configured: bool) -> str:
+    default = "kagent" if configured or env.get("KAGENT_BOOTSTRAP_JSON") else "local"
     runtime = env.get("DOCS_CHECKER_RUNTIME", default)
     if runtime not in ("kagent", "agentcore", "local"):
         raise ValueError(
@@ -320,12 +329,16 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
-def load_settings(env: Mapping[str, str] | None = None) -> Settings:
+def load_settings(
+    env: Mapping[str, str] | None = None, *, adk_config: dict | None = None
+) -> Settings:
+    """The settings from ``env`` and the ``ADKConfig``, which comes from the bootstrap
+    bundle in-cluster; ``adk_config`` passes one directly (tests)."""
     env = os.environ if env is None else env
-    runtime_kind = _runtime(env)
+    runtime_kind = _runtime(env, adk_config is not None)
     agentcore = runtime_kind == "agentcore"
     # AgentCore has no kagent controller: its ADKConfig, if one is set, is ignored.
-    runtime, agent = ({}, {}) if agentcore else _adk_config(env)
+    runtime, agent = ({}, {}) if agentcore else _adk_config(env, adk_config)
     model = agent.get("model") or {}
     prompt_caching, cache_ttl = _prompt_cache(model)
     levers = parse_levers(env.get("DOCS_CHECKER_LEVERS", "all"))
@@ -340,14 +353,15 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
         profile = load_profile(env["DOCS_CHECKER_PROFILE"], repo=repo)
 
+    max_content_length = runtime.get("max_content_length")  # ProtoJSON: an int64 is a string
     return Settings(
         agent_name=runtime.get("name") or "docs-checker",
         namespace=runtime.get("namespace") or "kagent",
         # Absent selects the listener default; the BYO compiler always sends 80.
         a2a_port=AGENTCORE_A2A_PORT if agentcore else int(runtime.get("port") or DEFAULT_A2A_PORT),
-        ready_port=READY_PORT,
+        ready_port=int(env.get("DOCS_CHECKER_READY_PORT") or READY_PORT),
         listen_a2a=env.get("DOCS_CHECKER_LISTEN_A2A", ""),
-        listen_ready=env.get("DOCS_CHECKER_LISTEN_READY", ""),
+        max_content_length=None if max_content_length is None else int(max_content_length),
         kagent_api_url=runtime.get("control_plane_url") or "",
         template_model=model.get("model") or "",
         prompt_caching=prompt_caching,

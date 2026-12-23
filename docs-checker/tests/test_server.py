@@ -17,11 +17,9 @@ from grpc_health.v1 import health_pb2, health_pb2_grpc
 from docs_checker.config import load_settings
 from docs_checker.gate import RecordingGate
 from docs_checker.server import (
-    A2A_SERVICE,
     build_agent_card,
     build_executor,
     build_request_handler,
-    start,
 )
 from tests.fake_graph import TEST_ANSWER, build_test_graph
 from tests.fakes import (
@@ -30,6 +28,7 @@ from tests.fakes import (
     fake_settings,
     fake_tools_by_server,
     reply,
+    running_server,
     tool_call,
 )
 
@@ -76,9 +75,8 @@ async def running():
     )
     handler, controller = build_request_handler(settings, executor, build_agent_card(settings))
     assert controller is None  # no runtime.control_plane_url: in-memory store
-    server = await start(handler, a2a_address="127.0.0.1:0", ready_port=0, ready_host="127.0.0.1")
-    yield server
-    await server.stop(grace=0)
+    async with running_server(handler, settings) as server:
+        yield server
 
 
 async def test_send_message_over_grpc_returns_a_completed_task(running):
@@ -154,10 +152,9 @@ async def test_readyz_answers_200_on_its_own_port_and_404_elsewhere(running):
 
 
 async def test_grpc_health_reports_the_a2a_service_serving(running):
-    assert A2A_SERVICE == "lf.a2a.v1.A2AService"
     async with grpc.aio.insecure_channel(f"127.0.0.1:{running.a2a_port}") as channel:
         stub = health_pb2_grpc.HealthStub(channel)
-        result = await stub.Check(health_pb2.HealthCheckRequest(service=A2A_SERVICE))
+        result = await stub.Check(health_pb2.HealthCheckRequest(service="lf.a2a.v1.A2AService"))
     assert result.status == health_pb2.HealthCheckResponse.SERVING
 
 
@@ -178,16 +175,13 @@ async def test_a_failed_run_logs_a_redacted_traceback(caplog):
         settings, graph=build_test_graph(), models=models, tools=_tools, gate=RecordingGate()
     )
     handler, _ = build_request_handler(settings, executor, build_agent_card(settings))
-    server = await start(handler, a2a_address="127.0.0.1:0", ready_port=0, ready_host="127.0.0.1")
-    try:
+    async with running_server(handler, settings) as server:
         with caplog.at_level(logging.INFO):
             async with grpc.aio.insecure_channel(f"127.0.0.1:{server.a2a_port}") as channel:
                 stub = a2a_pb2_grpc.A2AServiceStub(channel)
                 response = await stub.SendMessage(
                     a2a_pb2.SendMessageRequest(message=user_message("Which chart does vault run?"))
                 )
-    finally:
-        await server.stop(grace=0)
 
     assert response.task.status.state == a2a_pb2.TaskState.TASK_STATE_FAILED
     assert "run failed" in caplog.text and "RuntimeError" in caplog.text
@@ -235,12 +229,15 @@ def test_main_serves_the_docs_checker_graph(tmp_path, monkeypatch):
 
     data_dir = tmp_path / "data" / "docs-checker"
     monkeypatch.setenv("DOCS_CHECKER_DATA_DIR", str(data_dir))
-    monkeypatch.delenv("KAGENT_CONFIG_JSON", raising=False)
     seen: dict = {}
 
-    async def fake_start(handler, **kwargs):
-        executor = handler.agent_executor
+    async def check(handler):
+        deferred = handler.agent_executor
+        # Nothing is open on /data before the first request: a golden snapshot is taken here.
+        assert not data_dir.exists()
+        executor = await deferred.opened()
         assert isinstance(executor, DocsCheckerExecutor)
+        assert await deferred.opened() is executor
         graph = executor._graph
         seen["nodes"] = set(graph.get_graph().nodes) - {"__start__", "__end__"}
         seen["saver"] = graph.checkpointer
@@ -250,9 +247,17 @@ def test_main_serves_the_docs_checker_graph(tmp_path, monkeypatch):
         # so the ref cannot be resolved and the run fails, without a model call.
         queue = await send(executor, a2a_message("", {"scope": "all"}))
         seen["reason"] = queue.last_status().message.parts[0].text
+        await deferred.__aexit__()  # what A2AServer does when it stops
         raise _Served
 
-    monkeypatch.setattr(server, "start", fake_start)
+    class FakeServer:
+        def __init__(self, handler):
+            self.handler = handler
+
+        def run(self):
+            asyncio.run(check(self.handler))
+
+    monkeypatch.setattr(server, "build_server", lambda handler, *_: FakeServer(handler))
     root = logging.getLogger()
     monkeypatch.setattr(root, "handlers", root.handlers[:])  # main reconfigures the root logger
     with pytest.raises(SystemExit) as exited:  # main logs the error and exits 1

@@ -8,8 +8,11 @@ convention (``input_tokens`` is the whole prompt, cache tokens included).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import socket
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -257,7 +260,7 @@ def adapter_tool(tool: str, result: dict, *, handle_tool_errors: bool = False):
 def fake_settings(env: dict | None = None, *, runtime: dict | None = None):
     """Settings whose AgentTemplate binds the fake server (FAKE_BINDINGS).
 
-    The config is the alpha14 ``ADKConfig``; ``runtime`` fills its runtime block
+    The config is an ``ADKConfig``; ``runtime`` fills its runtime block
     (``control_plane_url`` selects the controller TaskStore). Without it, local mode.
     """
     from docs_checker.config import load_settings
@@ -271,4 +274,27 @@ def fake_settings(env: dict | None = None, *, runtime: dict | None = None):
         ]
     }
     config = {"runtime": runtime or {}, "agent": agent}
-    return load_settings({"KAGENT_CONFIG_JSON": json.dumps(config), **(env or {})})
+    return load_settings(env or {}, adk_config=config)
+
+
+def free_port() -> int:
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        return probe.getsockname()[1]
+
+
+@dataclasses.dataclass
+class Running:
+    a2a_port: int
+    ready_port: int
+    server: Any  # kagent-core's A2AServer
+
+
+@asynccontextmanager
+async def running_server(handler, settings, *resources):
+    """``server.build_server`` listening on free loopback ports."""
+    from docs_checker.server import build_server
+
+    settings = dataclasses.replace(settings, listen_a2a="127.0.0.1:0", ready_port=free_port())
+    server = build_server(handler, settings, *resources)
+    async with server.listen() as port:
+        yield Running(port, settings.ready_port, server)

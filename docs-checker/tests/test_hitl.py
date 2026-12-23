@@ -19,7 +19,7 @@ from docs_checker.gate import GateResult
 from docs_checker.graph import RunDeps, run_config
 from docs_checker.ledger import CostLedger
 from docs_checker.levers import Levers
-from docs_checker.server import build_agent_card, build_executor, build_request_handler, start
+from docs_checker.server import build_agent_card, build_executor, build_request_handler
 from docs_checker.tools import ToolBelt
 from tests.fake_graph import TEST_ANSWER, build_test_graph
 from tests.fakes import (
@@ -30,6 +30,7 @@ from tests.fakes import (
     fake_settings,
     fake_tools_by_server,
     reply,
+    running_server,
     tool_call,
 )
 
@@ -63,9 +64,8 @@ async def setup():
         gate=AskGate(),
     )
     handler, _ = build_request_handler(settings, executor, build_agent_card(settings))
-    server = await start(handler, a2a_address="127.0.0.1:0", ready_port=0, ready_host="127.0.0.1")
-    yield server, tool_log, worker
-    await server.stop(grace=0)
+    async with running_server(handler, settings) as server:
+        yield server, tool_log, worker
 
 
 ACTIVATED = (("a2a-extensions", HITL),)
@@ -185,9 +185,8 @@ async def parallel():
         gate=AskGate(),
     )
     handler, _ = build_request_handler(settings, executor, build_agent_card(settings))
-    server = await start(handler, a2a_address="127.0.0.1:0", ready_port=0, ready_host="127.0.0.1")
-    yield server, tool_log
-    await server.stop(grace=0)
+    async with running_server(handler, settings) as server:
+        yield server, tool_log
 
 
 async def test_parallel_asks_become_one_request_listing_every_call(parallel):

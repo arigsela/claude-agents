@@ -1,11 +1,10 @@
 """docs_checker.front: answer the wake-up probe at once on a session's cold boot, hold A2A
 connections until the server is up, wait for the server on the golden boot (capped), and
 end with the server. The server here is a small stand-in child that listens where the
-front tells it to (DOCS_CHECKER_LISTEN_A2A / _READY), after a delay."""
+front tells it to (DOCS_CHECKER_LISTEN_A2A, DOCS_CHECKER_READY_PORT), after a delay."""
 
 from __future__ import annotations
 
-import json
 import signal
 import socket
 import subprocess
@@ -14,9 +13,8 @@ import textwrap
 import threading
 import time
 
-import pytest
-
 from docs_checker import front
+from tests.fakes import fake_settings, free_port
 
 FAKE_SERVER = textwrap.dedent("""
     import os, signal, socket, sys, threading, time
@@ -28,7 +26,8 @@ FAKE_SERVER = textwrap.dedent("""
     time.sleep(float(sys.argv[1]))           # the server's imports
     if sys.argv[2] == "exit":
         sys.exit(3)
-    ready, a2a = bind(os.environ["DOCS_CHECKER_LISTEN_READY"]), bind(os.environ["DOCS_CHECKER_LISTEN_A2A"])
+    ready = bind("127.0.0.1:" + os.environ["DOCS_CHECKER_READY_PORT"])
+    a2a = bind(os.environ["DOCS_CHECKER_LISTEN_A2A"])
     if sys.argv[2] == "never-ready":
         ready.close()
 
@@ -37,6 +36,8 @@ FAKE_SERVER = textwrap.dedent("""
             conn, _ = sock.accept()
             with conn:
                 conn.recv(1024)
+                with open(os.path.join(os.path.dirname(__file__), "probes"), "a") as probes:
+                    probes.write("x")
                 conn.sendall(b"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nOK")
 
     def echo(sock):
@@ -53,11 +54,6 @@ FAKE_SERVER = textwrap.dedent("""
     while True:
         time.sleep(1)
     """)
-
-
-def free_port() -> int:
-    with socket.create_server(("127.0.0.1", 0)) as probe:
-        return probe.getsockname()[1]
 
 
 def readyz(port: int) -> int:
@@ -150,20 +146,44 @@ def test_the_front_ends_with_the_servers_status(tmp_path):
     running.ready.close()
 
 
-def test_the_runtime_port_comes_from_the_config():
-    config = {"runtime": {"port": 8080}}
-    assert front.a2a_port({"KAGENT_CONFIG_JSON": json.dumps(config)}) == 8080
-    assert front.a2a_port({}) == 80
-    assert front.a2a_port({"KAGENT_CONFIG_JSON": "{not json"}) == 80  # the server reports it
+def test_a_capped_golden_boot_never_answers_without_the_bootstrap_bundle(tmp_path):
+    # The golden snapshot must carry the bundle: every session restores its config from it.
+    bundle = tmp_path / "bundle.pb"
+    running = Running(
+        tmp_path, golden=True, delay=0.0, mode="never-ready", golden_cap_s=0.1, bundle=bundle
+    )
+    time.sleep(0.2)
+    assert readyz(running.ready_port) == 503
+    bundle.write_bytes(b"saved")
+    assert readyz(running.ready_port) == 200
+    running.stop()
 
 
-def test_the_golden_boot_is_read_from_the_projected_identity(tmp_path):
-    atespace = tmp_path / "atespace"
-    atespace.write_text("ate-golden\n")
-    assert front.is_golden(str(atespace))
-    atespace.write_text("kagent\n")
-    assert not front.is_golden(str(atespace))
+def test_a_probe_reaches_the_server_once_it_is_up(tmp_path):
+    # The probe that follows a restore from the golden snapshot starts the session's idle
+    # timer, which is in the server.
+    running = Running(tmp_path, golden=False, delay=0.0)
+    assert running.front.ready.wait(10)
+    seen = len((tmp_path / "probes").read_text())
+    assert readyz(running.ready_port) == 200
+    assert len((tmp_path / "probes").read_text()) == seen + 1
+    running.stop()
+
+
+def test_a_session_is_told_from_the_golden_actor_by_its_projected_name(tmp_path):
+    # v1.1.0 projects only the actor's name (no atespace, no uid).
+    name = tmp_path / "name"
+    name.write_text("session-0b2f6a3e-4c0e-4a43-9d5a-6f1f1f1f1f1f\n")
+    assert not front.is_golden(str(name))
+    name.write_text("docs-checker-abc123-golden\n")
+    assert front.is_golden(str(name))
     assert front.is_golden(str(tmp_path / "missing"))  # outside Substrate: wait for the server
+
+
+def test_the_bundle_path_is_the_one_kagent_core_writes():
+    from kagent.core._bootstrap import BOOTSTRAP_DIRECTORY
+
+    assert front.BUNDLE_PATH == BOOTSTRAP_DIRECTORY / "bundle.pb"
 
 
 def test_the_front_imports_nothing_heavy():
@@ -178,13 +198,7 @@ def test_the_front_imports_nothing_heavy():
     assert out.stdout.strip() == "[]"
 
 
-@pytest.mark.parametrize(
-    ("spec", "expected"), [("", (None, 8081)), ("127.0.0.1:18081", ("127.0.0.1", 18081))]
-)
-def test_the_server_listens_where_the_front_says(spec, expected):
-    import dataclasses
-
-    from docs_checker.server import listen_ready
-    from tests.fakes import fake_settings
-
-    assert listen_ready(dataclasses.replace(fake_settings(), listen_ready=spec)) == expected
+def test_the_server_listens_where_the_front_says():
+    env = {"DOCS_CHECKER_LISTEN_A2A": "127.0.0.1:18080", "DOCS_CHECKER_READY_PORT": "18081"}
+    settings = fake_settings(env)
+    assert (settings.listen_a2a, settings.ready_port) == ("127.0.0.1:18080", 18081)

@@ -1,6 +1,6 @@
 """A paused task survives the process: a new executor on the same checkpoint db resumes it.
 
-kagent alpha14 snapshots persist /data only, never process memory (ruling A1). The
+kagent snapshots persist /data only, never process memory (ruling A1). The
 checkpoint (AsyncSqliteSaver at ``settings.checkpoint_db``) holds the graph's pause;
 the paused task's cost ledger and replay memo sit next to it in the same sqlite db,
 so a resume in a new process keeps the whole cost and does not pay again for work

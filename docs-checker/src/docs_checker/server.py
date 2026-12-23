@@ -1,58 +1,55 @@
-"""The kagent 1.0 BYO runtime contract, served for a LangGraph graph.
+"""The kagent 1.1 BYO runtime contract, served for a LangGraph graph.
 
-What the controller (v1.0.0-alpha14) and Agent Substrate expect of a BYO image:
+What the controller (v1.1.0) and Agent Substrate expect of a BYO image:
 
 1. A2A v1 over gRPC (service ``lf.a2a.v1.A2AService``) on the ADKConfig's
-   ``runtime.port``, 80. The gateway dials the actor through the Atenet router
-   with gRPC only; a JSON-RPC-only server is never reached.
+   ``runtime.port``, 80. The gateway dials the actor through the Atenet router.
 2. ``GET /readyz`` answering 200 on 8081, a separate listener (Substrate's
    wake-up probe). Substrate may snapshot the actor as soon as it succeeds, so
-   the A2A port binds first.
+   the A2A port binds first. Each probe also marks a session's wake-up: a session
+   that then gets no work asks to be suspended (``ReportIdle``).
 3. The private TaskStore at ``runtime.control_plane_url`` (gRPC
    ``kagent.runtime.v1.TaskStoreService``): tasks are created, versioned and
-   settled there, identified by the projected actor identity under
-   /run/kagent/identity. An in-memory store is not enough in-cluster.
+   settled there, for the session named in /run/kagent/identity/name. Calls carry a
+   placeholder bearer token, which Substrate's egress gateway replaces with the
+   actor's JWT. An in-memory store is not enough in-cluster.
+4. SIGTERM (a worker going away) drains: new sends are refused, the turn in flight
+   finishes, and the process serves until it is suspended.
 
-kagent-adk's Python ``KAgentApp`` implements all three for Google ADK agents;
-kagent-langgraph (1.0.0a11 through a14) serves FastAPI JSON-RPC only. This
-module is the missing piece: kagent-adk's listener shape, with kagent-core's
-TaskStore and request handler, around a LangGraph executor.
+kagent-core implements all four (``A2AServer``, ``KAgentTaskStore``,
+``KAgentRequestHandler``); this module puts the docs-checker executor behind them.
+kagent-langgraph's ``KAgentApp`` is the same assembly around its own executor, which has
+no cost ledger, no per-call gate and no report parts, so it is not used.
 
 ``main`` serves the docs-checker graph (``graph.build_graph``) on the
-``AsyncSqliteSaver`` at ``settings.checkpoint_db``, opened once for the server's
-lifetime under the data dir that Substrate snapshots (/data), with paused tasks'
-ledgers and memos in the same db and the production fix gate.
+``AsyncSqliteSaver`` at ``settings.checkpoint_db``, under the data dir that Substrate
+snapshots (/data), with paused tasks' ledgers and memos in the same db and the
+production fix gate. The db opens with the first request (``DeferredExecutor``) and
+stays open for the server's lifetime.
 
 The wake-up probe gives a golden actor 30 s to answer /readyz, and the sandbox
 shows only what the process writes to stdout. So ``main`` logs every startup
 phase to stdout, and a checkpoint db that cannot be opened in
-``CHECKPOINT_OPEN_TIMEOUT_S`` (an unwritable /data, or SQLite blocking on the
+``CHECKPOINT_OPEN_TIMEOUT_S`` (an unwritable data dir, or SQLite blocking on the
 sandbox's file system) leaves checkpoints and paused tasks in memory, with a
-warning, instead of keeping the agent from ever becoming ready.
+warning, instead of failing the request.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import signal
 import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
-import grpc
+from a2a.server.agent_execution import AgentExecutor
 from a2a.server.request_handlers import DefaultRequestHandlerV2
-from a2a.server.request_handlers.grpc_handler import (
-    DefaultGrpcServerCallContextBuilder,
-    GrpcHandler,
-)
 from a2a.server.tasks import InMemoryTaskStore
-from a2a.types import a2a_pb2, a2a_pb2_grpc
-from grpc_health.v1 import health, health_pb2, health_pb2_grpc
+from a2a.types import a2a_pb2
 
 from docs_checker import prompts
 from docs_checker.config import Settings, load_settings
@@ -66,9 +63,7 @@ from docs_checker.paused import PausedTasks
 
 logger = logging.getLogger(__name__)
 
-A2A_SERVICE = a2a_pb2.DESCRIPTOR.services_by_name["A2AService"].full_name
-
-# Well inside the 30 s wake-up probe, after the imports have taken their share.
+# Well inside the gateway's wait for a first answer.
 CHECKPOINT_OPEN_TIMEOUT_S = 10.0
 
 
@@ -141,7 +136,7 @@ def build_request_handler(
         from kagent.core.a2a import KAgentRequestContextBuilder
         from kagent.core.a2a._task_store import KAgentRequestHandler, KAgentTaskStore
 
-        client = AsyncControllerClient(settings.kagent_api_url, agent_name=settings.agent_name)
+        client = AsyncControllerClient(settings.kagent_api_url)
         store = (
             KAgentTaskStore(client, identity_path=identity_path)
             if identity_path
@@ -162,68 +157,21 @@ def build_request_handler(
     )
 
 
-def _call_context_builder():
-    try:
-        from kagent.core.a2a import KAgentGrpcServerCallContextBuilder
+def build_server(handler: Any, settings: Settings, *resources: Any) -> Any:
+    """kagent-core's ``A2AServer`` around ``handler``: A2A gRPC with health, then /readyz,
+    idle reports and the SIGTERM drain. ``resources`` (async context managers) stay open
+    while it serves. It binds the readiness port on every interface, whatever the port."""
+    from kagent.core import RuntimeConfig
+    from kagent.core.a2a import A2AServer, _runtime
 
-        return KAgentGrpcServerCallContextBuilder()  # keeps gateway metadata (x-user-id, ...)
-    except ImportError:
-        return DefaultGrpcServerCallContextBuilder()
-
-
-async def _readyz(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    request = await reader.readline()
-    status = b"200 OK" if request.startswith(b"GET /readyz ") else b"404 Not Found"
-    writer.write(b"HTTP/1.1 " + status + b"\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
-    await writer.drain()
-    writer.close()
-    await writer.wait_closed()
-
-
-@dataclass
-class RunningServer:
-    grpc_server: grpc.aio.Server
-    ready_server: asyncio.Server
-    health: health.aio.HealthServicer
-    a2a_port: int
-    ready_port: int
-    controller: Any = None
-
-    async def stop(self, grace: float = 5.0) -> None:
-        self.ready_server.close()
-        await self.ready_server.wait_closed()
-        await self.health.enter_graceful_shutdown()
-        await self.grpc_server.stop(grace=grace)
-        if self.controller is not None:
-            await self.controller.close()
-
-
-async def start(
-    handler: Any,
-    *,
-    a2a_address: str,
-    ready_port: int,
-    ready_host: str | None = None,
-    controller: Any = None,
-) -> RunningServer:
-    """Bind A2A gRPC first, then readiness (Substrate may snapshot right after /readyz)."""
-    server = grpc.aio.server()
-    a2a_pb2_grpc.add_A2AServiceServicer_to_server(
-        GrpcHandler(handler, context_builder=_call_context_builder()), server
+    # A2AServer has no parameter for it, and docs_checker.front holds the real probe port.
+    _runtime._READINESS_PORT = settings.ready_port
+    return A2AServer(
+        handler,
+        RuntimeConfig(port=settings.a2a_port, max_content_length=settings.max_content_length),
+        *resources,
+        address=settings.listen_a2a or None,
     )
-    health_servicer = health.aio.HealthServicer()
-    await health_servicer.set(A2A_SERVICE, health_pb2.HealthCheckResponse.SERVING)
-    health_pb2_grpc.add_HealthServicer_to_server(health_servicer, server)
-    port = server.add_insecure_port(a2a_address)
-    if port == 0:
-        raise RuntimeError(f"failed to bind A2A gRPC to {a2a_address}")
-    await server.start()
-    # host=None binds every interface on every family: Substrate probes an IPv4
-    # address, and an IPv6-only socket refused it (a kagent-adk lesson).
-    ready = await asyncio.start_server(_readyz, host=ready_host, port=ready_port)
-    bound_ready = ready.sockets[0].getsockname()[1]
-    logger.info("A2A gRPC on %s (port %d), /readyz on %d", a2a_address, port, bound_ready)
-    return RunningServer(server, ready, health_servicer, port, bound_ready, controller)
 
 
 async def load_mcp_tools(settings: Settings) -> dict[str, list[Any]]:
@@ -337,7 +285,7 @@ def build_executor(
 
 @asynccontextmanager
 async def open_executor(settings: Settings, **overrides: Any) -> AsyncIterator[DocsCheckerExecutor]:
-    """The executor ``main`` serves, open for the server's lifetime: the docs-checker
+    """The production executor, open until the context ends: the docs-checker
     graph on the ``AsyncSqliteSaver`` at ``settings.checkpoint_db`` (ruling A1), and
     paused tasks' ledgers and memos in the same db, written under the checkpointer's
     lock. A new process on the same db resumes what an earlier one paused.
@@ -380,16 +328,44 @@ async def _open_checkpoints(stack: AsyncExitStack, settings: Settings) -> tuple[
     return opened
 
 
-def listen_ready(settings: Settings) -> tuple[str | None, int]:
-    """Where /readyz listens: ``settings.listen_ready`` ("host:port", set by
-    ``docs_checker.front``), else the probe port on every interface."""
-    if not settings.listen_ready:
-        return None, settings.ready_port
-    host, _, port = settings.listen_ready.rpartition(":")
-    return host or None, int(port)
+class DeferredExecutor(AgentExecutor):
+    """``open_executor``, entered with the first request and closed with the server.
+
+    A new session restores the golden actor's memory onto a /data of its own. A SQLite
+    connection opened before that snapshot would point at the golden actor's file: writes
+    fail (``SQLITE_READONLY_DBMOVED``) or miss the session's snapshot, and a pause is lost.
+    So nothing is open on /data when /readyz first answers (kagent's own runtimes close
+    their connections for the same reason)."""
+
+    def __init__(self, settings: Settings, **overrides: Any):
+        self._settings = settings
+        self._overrides = overrides
+        self._stack = AsyncExitStack()
+        self._lock = asyncio.Lock()
+        self._opened: DocsCheckerExecutor | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self._stack.aclose()
+
+    async def opened(self) -> DocsCheckerExecutor:
+        async with self._lock:
+            if self._opened is None:
+                self._opened = await self._stack.enter_async_context(
+                    open_executor(self._settings, **self._overrides)
+                )
+        return self._opened
+
+    async def execute(self, context: Any, event_queue: Any) -> None:
+        await (await self.opened()).execute(context, event_queue)
+
+    async def cancel(self, context: Any, event_queue: Any) -> None:
+        await (await self.opened()).cancel(context, event_queue)
 
 
-async def serve(settings: Settings | None = None) -> None:
+def serve(settings: Settings | None = None) -> None:
     started = time.monotonic()
 
     def phase(what: str, *args: Any) -> None:
@@ -399,25 +375,15 @@ async def serve(settings: Settings | None = None) -> None:
     phase(
         "settings loaded (under kagent: %s, data dir %s)", settings.under_kagent, settings.data_dir
     )
-    card = build_agent_card(settings)
-    async with open_executor(settings) as executor:
-        phase("executor ready")
-        handler, controller = build_request_handler(settings, executor, card)
-        ready_host, ready_port = listen_ready(settings)
-        running = await start(
-            handler,
-            a2a_address=settings.listen_a2a or f"[::]:{settings.a2a_port}",
-            ready_port=ready_port,
-            ready_host=ready_host,
-            controller=controller,
-        )
-        phase("serving")
-        stop = asyncio.Event()
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, stop.set)
-        await stop.wait()
-        await running.stop()
+    # Imported now, so the golden snapshot holds it and no first request waits for it.
+    import langgraph.checkpoint.sqlite.aio  # noqa: F401
+
+    # The models are built now: a bad model setting fails the boot, not the first request.
+    executor = DeferredExecutor(settings, models=build_models(settings))
+    handler, controller = build_request_handler(settings, executor, build_agent_card(settings))
+    server = build_server(handler, settings, controller, executor)
+    phase("starting the A2A server (the checkpoint db opens on the first request)")
+    server.run()
 
 
 def main() -> None:
@@ -430,7 +396,7 @@ def main() -> None:
         force=True,
     )
     try:
-        asyncio.run(serve())
+        serve()
     except Exception:
         logger.exception("docs-checker stopped on an error")
         sys.stdout.flush()
