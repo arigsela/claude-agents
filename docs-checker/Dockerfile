@@ -1,10 +1,10 @@
-# docs-checker: a kagent 1.0 BYO runtime image (kagent v1.0.0-alpha14).
+# docs-checker: a kagent 1.1 BYO runtime image (kagent v1.1.0).
 #
 #   docker build --platform linux/amd64 -t docs-checker:dev docs-checker
 #   bash docs-checker/scripts/smoke.sh     # one real A2A task, end to end
 #
 # Two choices come from kagent's own BYO samples (python/samples/langgraph/*/Dockerfile)
-# and its runtime image (python/Dockerfile) at v1.0.0-alpha14: Substrate's gVisor
+# and its runtime image (python/Dockerfile), unchanged at v1.1.0: Substrate's gVisor
 # checkpoint/restore segfaulted processes linked against Debian trixie's glibc 2.41, so
 # the base is bookworm (glibc 2.36); and it segfaulted the base image's system CPython on
 # restore, so uv installs a managed (python-build-standalone) interpreter instead.
@@ -64,7 +64,7 @@ ENV PATH=/app/.venv/bin:$PATH \
     LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1
 
-# The uid kagent's own runtime image uses. /data is where Substrate mounts the durable
+# The uid kagent's own runtime image uses; Substrate runs the container as this user. /data is where Substrate mounts the durable
 # directory it snapshots (the checkpoint db lives there); the image's own /data, owned
 # by this user, serves a plain `docker run`.
 USER 65532:65532

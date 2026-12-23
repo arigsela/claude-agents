@@ -4,6 +4,11 @@ You asked for the whole plan (`docs/superpowers/plans/2026-10-18-docs-checker-pl
 built overnight. It is built and tested offline. Nothing was pushed, applied, deployed or run
 against a paid API.
 
+## Ported to kagent v1.1.0 (2026-12-23)
+
+The runtime now targets kagent v1.1.0 and no longer starts under alpha14: README, "Runtime
+contract (v1.1.0)". The rest of this file describes the alpha14 build and is history.
+
 ## Deployed (later on 2026-10-19)
 
 Steps 1–5 and 8 below are done. The rest of this file is the morning snapshot; the AgentCore

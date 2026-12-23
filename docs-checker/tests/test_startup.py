@@ -53,7 +53,7 @@ def test_entry_prints_an_import_failure_on_stdout_and_exits_1(monkeypatch, capsy
 
 
 def test_main_logs_a_startup_error_with_its_traceback_on_stdout(monkeypatch, capsys, root_logging):
-    async def broken_serve():
+    def broken_serve():
         raise RuntimeError("the config is not an ADKConfig")
 
     monkeypatch.setattr(server, "serve", broken_serve)

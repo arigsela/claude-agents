@@ -2,8 +2,9 @@
 
 What docs-checker meets in a cluster, faked just enough for ``check base-apps/kagent/docs.md``:
 
-- the controller: ``tests.fake_controller`` (the alpha14 TaskStore), which the runtime
-  reaches at ``runtime.control_plane_url`` with its projected identity;
+- the controller: ``tests.fake_controller`` (v1.1.0's TaskStore and BootstrapService),
+  which delivers the config and which the runtime reaches at ``runtime.control_plane_url``
+  for the session its projected identity names;
 - the agent-docs MCP server: the four read tools over streamable HTTP, answered by
   ``evals.localrepo`` from ``tests/fixtures/smoke-repo``, committed at a fixed date and
   author so the commit, and with it every model request, is the same everywhere;
@@ -56,7 +57,14 @@ from docs_checker import prompts
 from docs_checker.evals.localrepo import TOOLS, LocalRepoSession
 from docs_checker.executor import LEDGER_KEY, REPORT_KEY
 from docs_checker.tools import READ_ONLY_TOOLS
-from tests.fake_controller import TASK_STORE_SERVICE, FakeTaskStore, start_controller
+from tests.fake_controller import (
+    BOOTSTRAP_METHOD,
+    PLACEHOLDER,
+    TASK_STORE_SERVICE,
+    FakeTaskStore,
+    bootstrap_descriptor,
+    start_controller,
+)
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "fixtures" / "smoke-repo"
@@ -79,11 +87,12 @@ _GIT_IDENTITY = {
     "GIT_COMMITTER_DATE": _WHEN,
 }
 
-ATESPACE = "kagent"
-ACTOR_UID = "smoke-actor-uid"
+NAMESPACE = "kagent"
 # In the docker smoke: the network aliases scripts/smoke.sh gives the containers.
 CONTROLLER_PORT = 8083
 MCP_PORT = 8090
+CONTROLLER_URL = f"http://controller:{CONTROLLER_PORT}"
+MCP_URL = f"http://agent-docs-mcp:{MCP_PORT}/mcp"
 A2A_PORT = 80
 READY_PORT = 8081
 
@@ -196,14 +205,14 @@ async def stop_http(server: uvicorn.Server, task: Any) -> None:
 
 
 def adk_config(controller_url: str, mcp_url: str) -> dict:
-    """The ADKConfig the alpha14 BYO compiler would hand the runtime: the controller,
+    """The ADKConfig the v1.1.0 BYO compiler would hand the runtime: the controller,
     and the agent-docs server bound with the four read tools."""
     return {
         "runtime": {
             "control_plane_url": controller_url,
             "gateway_url": controller_url,
             "name": "docs-checker",
-            "namespace": ATESPACE,
+            "namespace": NAMESPACE,
             "log_level": "info",
             "port": A2A_PORT,
         },
@@ -215,14 +224,10 @@ def adk_config(controller_url: str, mcp_url: str) -> dict:
     }
 
 
-def write_identity(directory: Path, session: str) -> str:
-    """The files Substrate projects under /run/kagent/identity; the identity header the
-    runtime must send with them."""
+def write_identity(directory: Path, session: str) -> None:
+    """The one file Substrate projects under /run/kagent/identity: the actor's name."""
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "name").write_text(f"session-{session}\n")
-    (directory / "atespace").write_text(f"{ATESPACE}\n")
-    (directory / "uid").write_text(f"{ACTOR_UID}\n")
-    return f"{ATESPACE}/session-{session}/{ACTOR_UID}"
 
 
 # --- the model, for ``record`` only ----------------------------------------------------
@@ -393,7 +398,7 @@ def verify(
     store: FakeTaskStore,
     task: a2a_pb2.Task,
     *,
-    identity: str,
+    session_id: str,
     session: CountingSession,
     replayed: bool,
 ) -> list[str]:
@@ -417,11 +422,17 @@ def verify(
     )
 
     off_service = sorted(
-        m for m in store.wire.methods if not m.startswith(f"/{TASK_STORE_SERVICE}/")
+        m
+        for m in set(store.wire.methods) - {BOOTSTRAP_METHOD}
+        if not m.startswith(f"/{TASK_STORE_SERVICE}/")
     )
     _require(not off_service, f"calls outside {TASK_STORE_SERVICE}: {off_service}")
-    _require(store.identities == {identity}, f"identities sent: {sorted(store.identities)}")
-    lines.append(f"ok: every TaskStore call went to {TASK_STORE_SERVICE} as {identity}")
+    _require(store.sessions == {session_id}, f"sessions sent: {sorted(store.sessions)}")
+    _require(store.credentials == {PLACEHOLDER}, "a TaskStore call without the placeholder token")
+    lines.append(
+        f"ok: every TaskStore call went to {TASK_STORE_SERVICE} for session {session_id}, "
+        "with the placeholder credential"
+    )
 
     data = _data_parts(stored)
     texts = _texts(stored)
@@ -479,7 +490,7 @@ def verify(
 class Stack:
     store: FakeTaskStore
     session: CountingSession
-    identity: str
+    session_id: str
     a2a: str
     ready: tuple[str, int]
 
@@ -490,26 +501,23 @@ async def in_process(
 ) -> AsyncIterator[Stack]:
     """The whole stack in this process: the fixture, the fake controller, the agent-docs
     fake and the runtime as ``main`` builds it, from ``env`` (plus the stack's own
-    ``KAGENT_CONFIG_JSON`` and data dir). ``models`` replaces the production models."""
+    ``ADKConfig`` and data dir). ``models`` replaces the production models."""
     from docs_checker.config import load_settings
     from docs_checker.server import (
         build_agent_card,
         build_request_handler,
         open_executor,
-        start,
     )
+    from tests.fakes import running_server
 
     session = CountingSession(LocalRepoSession(workdir / "repo", commit_fixture(workdir / "repo")))
     controller, store, controller_port = await start_controller("127.0.0.1:0")
     http, http_task, mcp_port = await serve_http(mcp_app(session), "127.0.0.1", 0)
-    identity = write_identity(workdir / "identity", str(uuid.uuid4()))
+    session_id = str(uuid.uuid4())
+    write_identity(workdir / "identity", session_id)
     config = adk_config(f"http://127.0.0.1:{controller_port}", f"http://127.0.0.1:{mcp_port}/mcp")
     settings = load_settings(
-        {
-            **(env or {}),
-            "KAGENT_CONFIG_JSON": json.dumps(config),
-            "DOCS_CHECKER_DATA_DIR": str(workdir / "data"),
-        }
+        {**(env or {}), "DOCS_CHECKER_DATA_DIR": str(workdir / "data")}, adk_config=config
     )
     try:
         overrides = {"models": models} if models is not None else {}
@@ -520,23 +528,14 @@ async def in_process(
                 build_agent_card(settings),
                 identity_path=workdir / "identity" / "name",
             )
-            running = await start(
-                handler,
-                a2a_address="127.0.0.1:0",
-                ready_port=0,
-                ready_host="127.0.0.1",
-                controller=client,
-            )
-            try:
+            async with running_server(handler, settings, client) as running:
                 yield Stack(
                     store=store,
                     session=session,
-                    identity=identity,
+                    session_id=session_id,
                     a2a=f"127.0.0.1:{running.a2a_port}",
                     ready=("127.0.0.1", running.ready_port),
                 )
-            finally:
-                await running.stop(grace=0)
     finally:
         await stop_http(http, http_task)
         await controller.stop(grace=0)
@@ -554,7 +553,7 @@ async def run_in_process(
         await wait_ready(*stack.ready, timeout_s)
         task = await send_check(stack.a2a, timeout_s)
         return verify(
-            stack.store, task, identity=stack.identity, session=stack.session, replayed=replayed
+            stack.store, task, session_id=stack.session_id, session=stack.session, replayed=replayed
         )
 
 
@@ -591,13 +590,15 @@ async def record() -> list[str]:
 # --- the sidecar ---------------------------------------------------------------------
 
 
-async def sidecar(agent: str, identity: str, timeout_s: float) -> list[str]:
+async def sidecar(agent: str, session_id: str, timeout_s: float) -> list[str]:
     """The controller and the agent-docs fake on every interface (the containers' network
     aliases ``controller`` and ``agent-docs-mcp``), then the client against ``agent``."""
+    # The golden boot comes first (scripts/smoke.sh), so /readyz is awaited for twice as long.
     workdir = Path(tempfile.mkdtemp(prefix="smoke-"))
     commit = commit_fixture(workdir / "repo")
     session = CountingSession(LocalRepoSession(workdir / "repo", commit))
     controller, store, _ = await start_controller(f"0.0.0.0:{CONTROLLER_PORT}")
+    store.bootstrap.config = adk_config(CONTROLLER_URL, MCP_URL)
     http, http_task, _ = await serve_http(mcp_app(session), "0.0.0.0", MCP_PORT)
     print(
         f"sidecar: fake controller on :{CONTROLLER_PORT}, agent-docs fake on :{MCP_PORT}/mcp, "
@@ -605,10 +606,14 @@ async def sidecar(agent: str, identity: str, timeout_s: float) -> list[str]:
         flush=True,
     )
     try:
-        await wait_ready(agent, READY_PORT, timeout_s)
+        await wait_ready(agent, READY_PORT, 2 * timeout_s)
         print(f"ok: /readyz on {READY_PORT} answered 200", flush=True)
         task = await send_check(f"{agent}:{A2A_PORT}", timeout_s)
-        return verify(store, task, identity=identity, session=session, replayed=True)
+        lines = verify(store, task, session_id=session_id, session=session, replayed=True)
+        calls = store.bootstrap.calls
+        _require(calls == 1, f"the config was fetched {calls} times, not once by the golden boot")
+        lines.append("ok: the golden boot fetched the config; the session read it from /data")
+        return lines
     finally:
         await stop_http(http, http_task)
         await controller.stop(grace=0)
@@ -685,28 +690,22 @@ async def agentcore_sidecar(agent: str, timeout_s: float) -> list[str]:
     return lines
 
 
-def config_json(controller: str, mcp: str) -> str:
-    return json.dumps(adk_config(controller, mcp), separators=(",", ":"))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.smoke_stack")
     commands = parser.add_subparsers(dest="command", required=True)
     side = commands.add_parser("sidecar", help="serve the fakes, send the task, check it")
     side.add_argument("--agent", required=True, help="the runtime's host name")
-    side.add_argument("--identity", required=True, help="atespace/name/uid it must send")
+    side.add_argument("--session", required=True, help="the session id it must send")
     side.add_argument("--timeout", type=float, default=300.0, help="seconds per wait")
-    conf = commands.add_parser("config", help="print the runtime's KAGENT_CONFIG_JSON")
-    conf.add_argument("--controller", default=f"http://controller:{CONTROLLER_PORT}")
-    conf.add_argument("--mcp", default=f"http://agent-docs-mcp:{MCP_PORT}/mcp")
+    commands.add_parser("descriptor", help="print the runtime's KAGENT_BOOTSTRAP_JSON")
     commands.add_parser("record", help="rewrite tests/fixtures/cassettes-smoke (no API)")
     core = commands.add_parser("agentcore-sidecar", help="the MCP fake and a JSON-RPC client")
     core.add_argument("--agent", required=True, help="the runtime's host name")
     core.add_argument("--timeout", type=float, default=300.0, help="seconds per wait")
     args = parser.parse_args(argv)
 
-    if args.command == "config":
-        print(config_json(args.controller, args.mcp))
+    if args.command == "descriptor":
+        print(bootstrap_descriptor(adk_config(CONTROLLER_URL, MCP_URL), CONTROLLER_URL))
         return 0
     try:
         if args.command == "record":
@@ -714,7 +713,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "agentcore-sidecar":
             lines = asyncio.run(agentcore_sidecar(args.agent, args.timeout))
         else:
-            lines = asyncio.run(sidecar(args.agent, args.identity, args.timeout))
+            lines = asyncio.run(sidecar(args.agent, args.session, args.timeout))
     except (SmokeFailure, grpc.aio.AioRpcError) as error:
         print(f"smoke FAILED: {error}", file=sys.stderr, flush=True)
         return 1

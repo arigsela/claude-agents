@@ -2,7 +2,7 @@
 
 A read-only LangGraph agent that finds lines in the `arigsela/kubernetes` docs that no longer
 match the manifests they describe, and proposes the corrected line. It is built as a
-**kagent 1.0 BYO runtime**, with a per-run cost ledger.
+**kagent 1.1 BYO runtime**, with a per-run cost ledger.
 
 Status: the runtime and the audit graph are wired and tested offline (scripted models, a
 local git fake of the agent-docs server), and so is the eval harness (record and replay,
@@ -15,45 +15,55 @@ Design:
 
 ## What it proves
 
-kagent 1.0's BYO contract (v1.0.0-alpha14) can be met by a LangGraph app with published
-libraries, even though `kagent-langgraph` does not meet it (it serves FastAPI JSON-RPC only):
+kagent's BYO contract (v1.1.0) can be met by a LangGraph app with published libraries. The
+assembly is that of `kagent-langgraph`'s `KAgentApp`, around our own executor, which adds the
+cost ledger, the per-call gate and the report parts:
 
 | Contract | Where | Test |
 |---|---|---|
-| A2A v1 over gRPC (`lf.a2a.v1.A2AService`) on `runtime.port` (80) | `server.py` (`start`) | `tests/test_server.py` |
-| `GET /readyz` → 200 on 8081, bound after A2A | `server.py` (`_readyz`) | `tests/test_server.py` |
-| Tasks created, versioned and settled through the controller TaskStore (`kagent.runtime.v1`), with the projected actor identity | `server.py` (`build_request_handler`), kagent-core | `tests/test_taskstore_contract.py` |
-| `KAGENT_CONFIG_JSON` parsed as the alpha14 `ADKConfig` | `config.py` (`load_settings`) | `tests/test_config.py` |
+| Config from the controller's `BootstrapService`, kept on `/data` | `bootstrap.py`, `config.py`, kagent-core | `tests/test_bootstrap.py`, `tests/test_config.py` |
+| A2A v1 over gRPC (`lf.a2a.v1.A2AService`) on `runtime.port` (80) | `front.py`, `server.py` (`build_server`), kagent-core | `tests/test_server.py` |
+| `GET /readyz` → 200 on 8081, bound after A2A; each probe starts the idle timer | `front.py`, kagent-core | `tests/test_front.py`, `tests/test_taskstore_contract.py` |
+| Tasks created, versioned and settled through the controller TaskStore (`kagent.runtime.v1`) | `server.py` (`build_request_handler`), kagent-core | `tests/test_taskstore_contract.py` |
+| `ReportIdle` after an idle wake-up, and the SIGTERM drain | kagent-core's `A2AServer` | `tests/test_taskstore_contract.py` |
 | HITL `input-required` with a kagent `tool_approval_request`, resumed on the same task | `executor.py`, `tools.py` | `tests/test_hitl.py` |
 
-Not proven here: a real controller, Atenet routing, the golden snapshot and gVisor
-suspend/resume.
+Not proven here: a real controller, Atenet routing, the actor JWT, the golden snapshot and
+gVisor suspend/resume.
 
-## Runtime contract (alpha14)
+## Runtime contract (v1.1.0)
 
-The image targets kagent v1.0.0-alpha14 (commit `673d181e`); the cluster still runs alpha11
-until its upgrade lands, and the two are not compatible. What changed from alpha11:
+The image targets kagent v1.1.0 (commit `52af2d35`) and refuses to start under an older
+controller; an alpha14 image cannot start under v1.1.0 either. Both move together. What
+changed from alpha14:
 
-- **Env names:** alpha11 set `KAGENT_API_URL`; alpha14 sets no `KAGENT_API_URL`, `KAGENT_NAME`,
-  `KAGENT_NAMESPACE` or `KAGENT_PORT`, so none is read. Of kagent's own variables only
-  `KAGENT_CONFIG_JSON` and the `KAGENT_CREDENTIAL_*` header placeholders are read;
-  `KAGENT_AGENT_CARD_JSON` is not (`server.py` builds its own card).
-- **Config shape:** `KAGENT_CONFIG_JSON` is an `ADKConfig` in ProtoJSON with proto field names,
-  `{"runtime": {control_plane_url, gateway_url, name, namespace, log_level, port}, "agent": {...}}`
-  (alpha11 sent the bare agent config). The model's provider is a oneof, so Anthropic's
-  `prompt_caching`/`cache_ttl` sit under `model.anthropic`, and zero values are omitted. Any other
-  top-level field fails at startup.
-- **readyz:** unchanged; Substrate's wake-up probe is `GET /readyz` on 8081 (30 s timeout).
-- **TaskStore service:** `kagent.api.v1alpha1.TaskStoreService` is now
-  `kagent.runtime.v1.TaskStoreService` (Python `kagent.runtime.v1.task_store_pb2`), with the
-  same five RPCs, at `runtime.control_plane_url`.
-- **Identity files:** unchanged; Substrate projects `name` (`session-<uuid>`), `atespace` and
-  `uid` under `/run/kagent/identity`, re-read on every TaskStore call and sent as
-  `x-kagent-insecure-runtime-identity: <atespace>/<name>/<uid>`.
+- **Config delivery:** `KAGENT_CONFIG_JSON` and `KAGENT_AGENT_CARD_JSON` are gone. The
+  environment holds `KAGENT_BOOTSTRAP_JSON`, a descriptor (controller URL, revision, digest).
+  The golden actor fetches the bundle, checks it and saves it at
+  `/data/kagent/bootstrap/bundle.pb`; sessions read it from there, and an upgraded session
+  fetches its new revision's. kagent-core does this (`materialize_from_bootstrap`).
+  `entry.py` runs it before the heavy imports, and the front never answers a golden probe
+  without the bundle. `/data` must be writable: if it is not, the boot fails.
+- **Config shape:** still `{"runtime": {...}, "agent": {...}}` in ProtoJSON. `ADKConfig` gained
+  a top-level `workspace`, which this image does not implement, so it fails at startup like any
+  other unknown top-level field. So do a `runtime.port` other than 80, a missing controller URL,
+  and an MCP binding with `token_passthrough`.
+- **Identity:** only `/run/kagent/identity/name` is projected (`session-<uuid>` for a session);
+  `atespace` and `uid` are gone. The front tells a golden boot by that name. TaskStore calls
+  send `authorization: Bearer placeholder`, which Substrate's egress replaces with the actor's
+  JWT; the `x-kagent-insecure-runtime-identity` header is gone.
+- **Idle and drain:** `KAGENT_IDLE_TIMEOUT` (default 300s) and `KAGENT_DRAIN_TIMEOUT` come from
+  the controller, and a Harness may not set them. A session woken without work reports itself
+  idle. On SIGTERM a session refuses new sends, finishes its turn and serves until suspended.
+- **Snapshots:** still only `/data`. A new session restores the golden actor's memory onto its
+  own `/data`, so the checkpoint db opens on the first request, never before the snapshot.
+- **User:** the container runs as the image's user (65532), where alpha14 ran it as root.
+- **Limits:** an actor always has CPU and memory limits, 1 CPU and 1 GiB unless the Harness sets
+  `spec.resources`.
+- **Egress:** the sandbox resolves only the full names in its egress policy, so MCP, model and
+  controller URLs must be full names (`….svc.cluster.local`).
 - **Workload command:** unchanged; a BYO Harness must set
   `workload.command: ["/app/.venv/bin/docs-checker"]` and a `workload.image` pinned by digest.
-- **Snapshots:** a commit snapshot now keeps only the durable `/data` directory (alpha11 kept
-  process memory too), so state that must survive a suspend has to live under `/data`.
 
 ## Plumbing
 
@@ -94,7 +104,7 @@ memoized model step, tool calls through the belt, and two parallel `Send` branch
 
 ## Configuration
 
-kagent supplies `KAGENT_CONFIG_JSON` (the runtime settings, and the AgentTemplate compiled:
+kagent supplies the bootstrap config (the runtime settings, and the AgentTemplate compiled:
 model, MCP bindings and their tool filters) and the egress trust bundle variables. Secrets
 never enter the container: `ANTHROPIC_API_KEY` and Secret-backed MCP headers hold the
 placeholder `kagent-credential-injected`, and the Substrate egress gateway injects the real
@@ -121,17 +131,16 @@ The `dev` extra includes the `kagent` extra, so the TaskStore contract tests alw
 tests use scripted fake models and fake tools; they make no Anthropic calls and need no key
 (`tests/conftest.py` points the SDK at an unroutable address and a placeholder key).
 
-The `kagent` extra pins `kagent-core==1.0.0a14` (the controller version this image targets)
+The `kagent` extra pins `kagent-core==1.1.0` (the controller version this image targets)
 and installs `kagent-proto` from the kagent repo at that tag's commit, because it is not on
-PyPI. It also declares `fastapi`, which kagent-core 1.0.0a14 imports but does not declare.
-`grpcio-health-checking` stays below 1.75 because kagent-proto needs protobuf < 7.
+PyPI. `grpcio-health-checking` stays below 1.75 because kagent-proto needs protobuf < 7.
 
 ## Container
 
     docker build --platform linux/amd64 -t docs-checker:dev docs-checker
     bash docs-checker/scripts/smoke.sh      # DOCKER_CONTEXT=<context> to pick a docker context
 
-`Dockerfile` follows kagent's own BYO samples and runtime image (v1.0.0-alpha14): a bookworm
+`Dockerfile` follows kagent's own BYO samples and runtime image: a bookworm
 base and a uv-managed Python 3.13, because gVisor checkpoint/restore crashed processes on
 trixie's glibc and on the system CPython. Two stages: the build stage (uv, and git for
 `kagent-proto`) runs `uv sync --locked --no-dev --extra kagent --no-editable`; the final
@@ -145,10 +154,13 @@ files, the venv, tests, eval cassettes and the spend ledger never reach the buil
 
 `scripts/smoke.sh` builds the image (or tests `SMOKE_IMAGE`, e.g. the pushed digest) and runs
 one real task through it with no key and no cluster: a sidecar built from the image's build
-stage serves the fake controller TaskStore (`tests/fake_controller.py`) and a fake agent-docs
-MCP server over a fixture repository (`tests/fixtures/smoke-repo`), waits for `/readyz`, sends
-`check base-apps/kagent/docs.md` over A2A gRPC and checks that the controller holds the task
-COMPLETED and settled, with the report and the ledger. The model calls replay
+stage serves the fake controller (`tests/fake_controller.py`) and a fake agent-docs
+MCP server over a fixture repository (`tests/fixtures/smoke-repo`). The image boots twice on
+one `/data` volume under the default actor limits: a golden boot, which must save the config
+bundle and open no db, then a session, which must read the config from `/data`. The sidecar
+sends that session `check base-apps/kagent/docs.md` over A2A gRPC and checks that the
+controller holds the task COMPLETED and settled, with the report and the ledger. The model
+calls replay
 `tests/fixtures/cassettes-smoke` through `DOCS_CHECKER_REPLAY_DIR`. It also checks the
 image's user, entrypoint and interpreter, prints each check, and ends with `smoke ok`. It runs
 in the docker context `DOCKER_CONTEXT` names (the CLI's own variable), never switches

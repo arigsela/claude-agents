@@ -2,8 +2,8 @@
 front that answers the wake-up probe at once and passes A2A connections through to the
 real server (``docs_checker.entry``), which it runs as a child on loopback ports.
 
-Why it exists: kagent 1.0.0-alpha14 checkpoints a session with only /data after each
-turn (snapshot scope ``data``), so the next turn in the same session starts the process
+Why it exists: kagent 1.1.0 checkpoints a session with only /data after each turn
+(snapshot fidelity ``VOLUMES``), so the next turn in the same session starts the process
 from scratch, and Substrate gives that restore about 5 s, wake-up probe included. The
 server's imports (gRPC, a2a, kagent-core, LangGraph, the Anthropic SDK) take far longer
 than that under gVisor. This module imports nothing outside the standard library and
@@ -15,17 +15,22 @@ waits in the connection meanwhile.
 The golden boot is different: the snapshot every new session restores is taken as soon
 as /readyz answers, so there the front answers only once the server is ready (a warm
 snapshot, new sessions answer in seconds), or after ``GOLDEN_READY_CAP_S`` if the server
-is slower, so that the snapshot is still taken rather than the template failing. The
-golden actor is the one whose projected identity says atespace ``ate-golden``; with no
-identity (outside Substrate) the front also waits for the server.
+is slower, so that the snapshot is still taken rather than the template failing. It never
+answers before the bootstrap bundle is on /data, though: the contract is that the golden
+snapshot carries it. A session's actor is the one whose projected identity is named
+``session-<uuid>``; any other name, or none (outside Substrate), is a golden boot.
+
+Once the server is up, every probe is passed on to its own /readyz: a session restored
+from the golden snapshot is probed, and the server takes that probe as the wake-up that
+starts its idle timer (kagent-core's ``IdleMonitor``).
 
 The front exits with the server's exit status, so a server that dies still ends the actor
-visibly; SIGTERM and SIGINT are passed on to the server.
+visibly; SIGTERM and SIGINT are passed on to the server. On SIGTERM a session's server keeps
+serving until it is suspended (kagent-core's drain), and the front stays up with it.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import signal
 import socket
@@ -35,15 +40,19 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
-DEFAULT_A2A_PORT = 80
+A2A_PORT = 80  # what the compiler always sends as runtime.port; bootstrap.py checks it
 READY_PORT = 8081
 BACKEND_A2A_PORT = 18080
 BACKEND_READY_PORT = 18081
 GOLDEN_READY_CAP_S = 25.0  # inside the golden actor's 30 s wake-up probe
 HOLD_S = 300.0  # how long an A2A connection waits for the server to come up
-ATESPACE_FILE = "/run/kagent/identity/atespace"
-GOLDEN_ATESPACE = "ate-golden"
+PROBE_TIMEOUT_S = 5.0  # for the server's own /readyz, once it is up
+IDENTITY_FILE = "/run/kagent/identity/name"
+SESSION_PREFIX = "session-"
+BOOTSTRAP_ENV = "KAGENT_BOOTSTRAP_JSON"
+BUNDLE_PATH = Path("/data/kagent/bootstrap/bundle.pb")  # where kagent-core saves it
 LOOPBACK = "127.0.0.1"
 
 
@@ -51,20 +60,10 @@ def log(message: str) -> None:
     print(f"docs-checker front: {message}", flush=True)
 
 
-def a2a_port(env: Mapping[str, str]) -> int:
-    """The runtime port from ``KAGENT_CONFIG_JSON`` (``runtime.port``), else 80. A config
-    the front cannot read is left for the server to report."""
-    try:
-        runtime = json.loads(env.get("KAGENT_CONFIG_JSON") or "{}").get("runtime") or {}
-        return int(runtime.get("port") or DEFAULT_A2A_PORT)
-    except (ValueError, TypeError, AttributeError):
-        return DEFAULT_A2A_PORT
-
-
-def is_golden(path: str = ATESPACE_FILE) -> bool:
+def is_golden(path: str = IDENTITY_FILE) -> bool:
     try:
         with open(path, encoding="utf-8") as identity:
-            return identity.read().strip() == GOLDEN_ATESPACE
+            return not identity.read().strip().startswith(SESSION_PREFIX)
     except OSError:
         return True  # no Substrate identity: wait for the server, as a golden boot does
 
@@ -92,6 +91,7 @@ class Front:
     backend_ready_port: int = BACKEND_READY_PORT
     golden_cap_s: float = GOLDEN_READY_CAP_S
     hold_s: float = HOLD_S
+    bundle: Path | None = None  # the file a capped golden boot must not answer without
     started: float = field(default_factory=time.monotonic)
     ready: threading.Event = field(default_factory=threading.Event)
     gone: threading.Event = field(default_factory=threading.Event)
@@ -99,9 +99,13 @@ class Front:
     def answers_ready(self) -> bool:
         if self.gone.is_set():
             return False
-        if not self.golden or self.ready.is_set():
+        if self.ready.is_set():
+            return server_ready(self.backend_ready_port, timeout=PROBE_TIMEOUT_S)
+        if not self.golden:
             return True
-        return time.monotonic() - self.started >= self.golden_cap_s
+        if time.monotonic() - self.started < self.golden_cap_s:
+            return False
+        return self.bundle is None or self.bundle.is_file()
 
     def watch(self) -> None:
         """Poll the server's /readyz until it answers or the server is gone."""
@@ -187,7 +191,7 @@ def run(
     child_env = {
         **env,
         "DOCS_CHECKER_LISTEN_A2A": f"{LOOPBACK}:{front.backend_a2a_port}",
-        "DOCS_CHECKER_LISTEN_READY": f"{LOOPBACK}:{front.backend_ready_port}",
+        "DOCS_CHECKER_READY_PORT": str(front.backend_ready_port),
     }
     child = subprocess.Popen(list(command), env=child_env)
     for signum in (signal.SIGTERM, signal.SIGINT):
@@ -208,11 +212,11 @@ def main() -> None:
     started = time.monotonic()
     env = dict(os.environ)
     golden = is_golden()
-    port = a2a_port(env)
-    log(f"starting (pid {os.getpid()}, golden boot: {golden}, A2A port {port})")
-    a2a = listen(port)
+    log(f"starting (pid {os.getpid()}, golden boot: {golden}, A2A port {A2A_PORT})")
+    a2a = listen(A2A_PORT)
     ready = listen(READY_PORT)
-    front = Front(golden=golden, started=started)
+    bundle = BUNDLE_PATH if env.get(BOOTSTRAP_ENV) else None
+    front = Front(golden=golden, started=started, bundle=bundle)
     log(f"listening after {time.monotonic() - started:.2f}s")
     command = [sys.executable, "-m", "docs_checker.entry"]
     sys.exit(run(command, env=env, a2a=a2a, ready=ready, front=front))
