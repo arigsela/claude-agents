@@ -1,10 +1,10 @@
 ---
 name: architect
-description: Architecture consulting in six lenses — system design, AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, and agentic (AI agent) platforms.
-version: "1.2.0"
+description: Architecture consulting in seven lenses — system design, AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, agentic (AI agent) platforms, and AI system design.
+version: "1.3.0"
 author:
   name: "Arisela"
-tags: [architecture, consulting, system-design, aws, well-architected, design-patterns, devops, 12-factor, platform-engineering, sre, ai-agents]
+tags: [architecture, consulting, system-design, aws, well-architected, design-patterns, devops, 12-factor, platform-engineering, sre, ai-agents, ai-system-design]
 category: learning
 ---
 

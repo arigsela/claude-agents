@@ -1,6 +1,6 @@
 {
   "name": "architect",
-  "version": "1.2.0",
-  "description": "Architecture consulting in six lenses: system design (capacity, caching, sharding, consistency, rate limiting, reference designs), AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, and agentic (AI agent) platforms. Replaces aws-well-architected, cloud-design-patterns, devops-architect and platform-engineering-architect.",
+  "version": "1.3.0",
+  "description": "Architecture consulting in seven lenses: system design (capacity, caching, sharding, consistency, rate limiting, reference designs), AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, agentic (AI agent) platforms, and AI system design (one AI or agent use case, from scope to an AI design brief for a proposal). Replaces aws-well-architected, cloud-design-patterns, devops-architect and platform-engineering-architect.",
   "author": { "name": "Arisela" }
 }
