@@ -1,21 +1,24 @@
 ---
 name: architect
 description: >
-  Architecture consulting with six lenses: system design from requirements (capacity
+  Architecture consulting with seven lenses: system design from requirements (capacity
   estimates, caching, sharding, consistency, queues, rate limiting, worked designs such
   as chat, feeds, notifications and checkout); AWS Well-Architected reviews; cloud design
   patterns (microservices, sagas, CQRS, strangler fig, event-driven); DevOps and 12-Factor
   maturity; platform engineering (IDPs, golden paths, Team Topologies, DORA, SLOs and
-  burn-rate alerting); and agentic or AI platforms (agent identity, tools and approvals,
-  sandboxes, evals, model gateway, autonomy levels). Use when designing a system ("design
-  a system for…", "how would this scale", back-of-envelope estimates), reviewing an
-  architecture, advising a client, comparing options and trade-offs, or checking
-  practices against one of these frameworks. For a scored client maturity assessment with
-  Excel/Word deliverables, use infra-maturity-assessment instead.
-version: "1.2.0"
+  burn-rate alerting); agentic platforms (agent identity, tools and approvals, sandboxes,
+  evals, model gateway, autonomy levels); and AI system design for one AI, LLM, RAG or
+  agent use case (scope, feasibility, rules versus model versus agent, model strategy,
+  evals, guardrails, cost), ending in an AI design brief for a proposal. Use when
+  designing a system ("design a system for…", "how would this scale", back-of-envelope
+  estimates), scoping or proposing an AI or agent project, reviewing an architecture,
+  advising a client, comparing trade-offs, or checking practices against these
+  frameworks. For a scored client maturity assessment with Excel/Word deliverables, use
+  infra-maturity-assessment instead.
+version: "1.3.0"
 author:
   name: "Arisela"
-tags: [architecture, consulting, system-design, capacity-planning, aws, well-architected, design-patterns, devops, 12-factor, platform-engineering, idp, sre, ai-agents, agentic-platform]
+tags: [architecture, consulting, system-design, capacity-planning, aws, well-architected, design-patterns, devops, 12-factor, platform-engineering, idp, sre, ai-agents, agentic-platform, ai-system-design, llm, rag]
 category: learning
 requires:
   tools: []
@@ -24,7 +27,7 @@ requires:
 
 # Architect
 
-One consulting skill with six lenses. Pick the lens (or lenses) the question needs, read
+One consulting skill with seven lenses. Pick the lens (or lenses) the question needs, read
 that lens's `workflow.md`, and load its deeper files only when the answer needs them.
 
 ## 1. Pick the lens
@@ -37,6 +40,7 @@ that lens's `workflow.md`, and load its deeper files only when the answer needs 
 | How a team builds and ships: CI/CD, 12-Factor compliance, DevOps maturity, operational practices | DevOps | `references/devops/workflow.md` (then `12-factor-deep-dive.md`, `devops-maturity-deep-dive.md`) |
 | An internal developer platform: golden paths, self-service, platform team shape, DORA, developer experience; SLOs, error budgets, burn-rate alerting, incident response | Platform engineering | `references/platform-engineering/workflow.md` (then `frameworks.md`, `decisions.md`, `patterns.md`) |
 | AI agents doing delivery or ops work: agent infrastructure, governance, model access, how much autonomy to allow | Agentic platform | `references/agentic-platform.md` |
+| One AI use case from request to a buildable design: whether to use a model at all, rules versus retrieval versus tools versus agent, model choice, evals, guardrails, approvals, cost per task; scoping or proposing an AI, LLM, RAG or agent project | AI system design | `references/ai-system-design/workflow.md` (then `checks.md`, `brief-template.md`) |
 
 Lenses combine. A new design usually starts in system design, then goes to
 Well-Architected to pick AWS services and to cloud patterns for service-to-service
@@ -44,7 +48,9 @@ mechanics. For SLOs, error budgets, alerting or incident response, go straight t
 `references/platform-engineering/frameworks.md` (SRE Principles) rather than that lens's
 IDP workflow. An agentic platform review usually also needs the platform engineering
 lens (agents run on the IDP) and the security pillar of Well-Architected. A monolith
-migration usually needs cloud patterns plus DevOps. Say which lenses you used.
+migration usually needs cloud patterns plus DevOps. AI system design covers one use
+case and the agentic platform lens covers the platform many agents share; the first
+agent on a new platform needs both. Say which lenses you used.
 
 ## 2. Shared consulting workflow (every lens)
 
@@ -105,7 +111,9 @@ migration usually needs cloud patterns plus DevOps. Say which lenses you used.
    - a roadmap: quick wins (under a week), short-term work (1–4 weeks) and strategic
      work (1–3 months).
 
-Each lens's `workflow.md` has its own output template; use it.
+Each lens's `workflow.md` has its own output template; use it. The AI system design lens
+replaces steps 2 to 6 with its own nine-step walk and delivers an AI design brief, not
+findings and a roadmap.
 
 | Severity | Definition | Action |
 |---|---|---|
@@ -139,6 +147,8 @@ Each lens's `workflow.md` has its own output template; use it.
   `infra-maturity-assessment` skill, which has an AI & Agent Platform tab.
 - Diagrams go to `architecture-diagrams` or `drawio-skill` when a diagram is the
   deliverable; an ASCII sketch inside a design needs no hand-off.
+- A finished AI design brief goes to the `project-proposal` skill, which reads it as the
+  notes that hold the decisions and writes the proposal.
 - An independent adversarial review of a draft goes to the `codex` skill in consult mode
   (§2 step 5).
 
@@ -151,5 +161,6 @@ references/
 ├── cloud-patterns/        workflow.md · patterns.md · decisions.md
 ├── devops/                workflow.md · 12-factor-deep-dive.md · devops-maturity-deep-dive.md
 ├── platform-engineering/  workflow.md · frameworks.md · decisions.md · patterns.md
+├── ai-system-design/      workflow.md · checks.md · brief-template.md
 └── agentic-platform.md    layers, path types, autonomy levels, build order, control catalog
 ```

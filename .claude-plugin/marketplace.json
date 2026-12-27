@@ -27,7 +27,7 @@
     {
       "name": "architect",
       "source": "./skills/architect",
-      "description": "Architecture consulting in six lenses: system design, AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, and agentic (AI agent) platforms."
+      "description": "Architecture consulting in seven lenses: system design, AWS Well-Architected, cloud design patterns, DevOps and 12-Factor, platform engineering, agentic (AI agent) platforms, and AI system design (an AI design brief for a proposal)."
     },
     {
       "name": "git-commit-pr",
