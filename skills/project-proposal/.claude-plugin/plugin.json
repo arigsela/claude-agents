@@ -1,0 +1,8 @@
+{
+  "name": "project-proposal",
+  "version": "1.0.0",
+  "description": "A project proposal engineers can review without asking: one markdown file in ten fixed sections, each fact traced to a file or to the user and each open choice marked proposed, checked by a validator, then built into twelve pages (one HTML file and a PDF) with draw.io diagrams. Reads an AI design brief from the architect plugin when one exists.",
+  "author": {
+    "name": "Arisela"
+  }
+}
