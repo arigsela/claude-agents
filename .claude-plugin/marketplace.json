@@ -98,6 +98,11 @@
       "name": "blog-diagrams",
       "source": "./skills/blog-diagrams",
       "description": "Animated architecture and flow diagrams for blog and LinkedIn posts: a JSON spec in one house look, a layout check, and a 2x PNG, GIF and MP4 rendered by headless Chrome."
+    },
+    {
+      "name": "project-proposal",
+      "source": "./skills/project-proposal",
+      "description": "Project proposal in ten fixed sections that engineers can review without asking: sourced facts, open choices marked proposed, a validator, and twelve pages as HTML and PDF with draw.io diagrams."
     }
   ]
 }

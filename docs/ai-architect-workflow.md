@@ -15,8 +15,9 @@ To review an agent system that already runs, see [Reviewing a running system](#r
 - **`architect`** is a plugin in this repo: `skills/architect/`. The lens is
   `skills/architect/skills/architect/references/ai-system-design/` (`workflow.md`,
   `checks.md`, `brief-template.md`).
-- **`project-proposal`** is a personal skill at `~/.claude/skills/project-proposal/`. It
-  is not in this repo.
+- **`project-proposal`** is a plugin in this repo: `skills/project-proposal/`. The skill is
+  `skills/project-proposal/skills/project-proposal/` (`SKILL.md`, `references/`, `assets/`,
+  `scripts/`).
 
 ## Stage 1: walk the design
 
